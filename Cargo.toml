@@ -9,6 +9,18 @@ repository = "https://github.com/ARyaskov/kira-atac"
 readme = "README.md"
 categories = ["science::bioinformatics", "command-line-utilities"]
 keywords = ["atac-seq", "genomics", "single-cell", "bioinformatics"]
+include = [
+    "/src/**",
+    "/tests/**",
+    "/examples/**",
+    "/docs/**",
+    "/scripts/*.py",
+    "/benchmarks/*.json",
+    "/LICENSE",
+    "/README.md",
+    "/SECURITY.md",
+    "/rust-toolchain.toml",
+]
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
