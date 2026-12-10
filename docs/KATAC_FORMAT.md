@@ -1,0 +1,65 @@
+# KATAC fragment cache version 1
+
+KATAC stores one sample and sequencing library in an architecture-independent,
+little-endian file. It uses zero-based half-open coordinates. Every row
+represents an imported observation with its own read support. Input
+deduplication, annotation provenance and source sequence verification belong
+to the calling workflow.
+
+## Header and sections
+
+| Offset | Type | Meaning |
+| ---: | --- | --- |
+| 0 | 8 bytes | Magic `4b 41 54 41 43 00 0d 0a` |
+| 8 | u16 | Version `1` |
+| 10 | u8 | Coordinate width `8` |
+| 11 | u8 | Dictionary ID width `4` |
+| 12 | u8 | Coordinate state. `0` unknown, `1` raw alignment, `2` Tn5-adjusted |
+| 13 | u8 | Little-endian marker `1` |
+| 14 | 2 bytes | Reserved zero bytes |
+| 16 | 96 bytes | Six section descriptors, each a u64 absolute offset and a u64 byte length |
+
+The first section starts at byte 112. Sections are contiguous in directory
+order. Strings use a u32 byte length followed by that many UTF-8 bytes.
+
+| Section | Encoding |
+| --- | --- |
+| Metadata | Three strings in order. Sample, library, caller-supplied reference identity |
+| Contigs | Lexically sorted unique strings. Position supplies the zero-based contig ID |
+| Barcodes | Lexically sorted unique strings. Position supplies the zero-based barcode ID |
+| Rows | Fixed-width 48-byte fragment records ordered by contig ID, start, end, barcode ID, strand and support |
+| Cell directory | One u64 posting-list offset per barcode followed by an end sentinel |
+| Cell postings | Ordered u64 row IDs for each barcode |
+
+Each row stores four u64 values at offsets 0, 8, 16 and 24 for start, end,
+support and maximum end seen so far on that contig. The following two
+u32 values store the contig and barcode IDs. Byte 40 encodes absent,
+forward or reverse strand as 0, 1 or 2. Bytes 41 through 47 are zero.
+
+The file ends with a little-endian u32 CRC-32 over the header and all six
+sections. CRC-32 detects accidental corruption. Separate reference digests
+and cryptographic authentication are outside this format version.
+
+## Opening and querying
+
+`Cache::open` copies the input into a private temporary backing file and
+maps that snapshot. It checks the version, checksum, section lengths,
+dictionary identities, row order, intervals and both indexes before exposing
+queries. This path requires additional temporary disk space equal to the
+input file size. The operating system must keep the temporary backing
+object private. Callers that control all possible writes and truncation
+can opt into the unsafe `Cache::open_mapped` API under its immutability
+contract.
+
+Region queries binary-search the contig dictionary and the prefix maximum of
+fragment ends. Candidates with starts before the query end are filtered by
+the exact overlap predicate. Nested long fragments may increase the number
+of candidates. Barcode queries binary-search the barcode dictionary and
+iterate the corresponding posting list without copying fragment strings.
+
+The writer materializes sort references, dictionaries and postings in memory.
+It writes to a sibling temporary file, synchronizes the completed file and
+renames it into place. The CLI publishes new caches and preserves an existing
+path. The library also exposes atomic replacement. Version
+1 uses a fixed row layout with no compression or compatibility projection
+to other binary formats.

@@ -1,0 +1,30 @@
+[package]
+name = "kira-atac"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "MIT"
+description = "Fragment processing and chromatin accessibility analysis"
+repository = "https://github.com/ARyaskov/kira-atac"
+readme = "README.md"
+categories = ["science::bioinformatics", "command-line-utilities"]
+keywords = ["atac-seq", "genomics", "single-cell", "bioinformatics"]
+
+[dependencies]
+clap = { version = "4.6.10", features = ["derive"] }
+flate2 = "1.1.11"
+kira-bam = "0.6.0"
+memmap2 = "0.9.12"
+noodles-sam = "0.93.0"
+tempfile = "3.27.0"
+
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+kira-simd = "0.1.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
