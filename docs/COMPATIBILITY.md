@@ -106,10 +106,11 @@ by the caller.
 The four Signac TF-IDF profiles use formulas checked against Signac 1.17.1
 source and independent algebraic values. Running Signac itself for
 differential validation remains pending. Native QC, region activity and
-counting methods use their definitions above. No ArchR Arrow, Loupe,
-Cell Ranger pipeline, or SnapATAC2 binary compatibility has been established.
-The KIRA Peaks MEX shape, integer/real distinction and names were exercised
-with SciPy. Additional readers for Cell Ranger ATAC/ARC, HDF5 and AnnData
+counting methods use their definitions above. The public PBMC subset matched
+SnapATAC2 2.10.0 for unweighted insertion counting by named peak and barcode.
+ArchR Arrow, Loupe, Cell Ranger pipeline and SnapATAC2 binary interchange
+remain outside the declared formats. The KIRA Peaks MEX shape, integer/real
+distinction and names were also exercised with SciPy. Additional readers for Cell Ranger ATAC/ARC, HDF5 and AnnData
 require independent validation.
 
 FASTQ, 10x HDF5, H5AD, BigWig, TBI/CSI, GTF/GFF3, KREF, MACS3, motif

@@ -93,6 +93,13 @@
       "operation": "five-column fragment input and +4/-5 half-open coordinate shift",
       "evidence": "pinned format documentation and synthetic SAM/BAM fixture",
       "differential_executable": false
+    },
+    {
+      "tool": "SnapATAC2",
+      "version": "2.10.0",
+      "operation": "unweighted insertion peak matrix from paired fragments",
+      "evidence": "812433-row public 10x BGZF subset with 2329 independently checked named MEX entries",
+      "differential_executable": true
     }
   ],
   "unsupported": [

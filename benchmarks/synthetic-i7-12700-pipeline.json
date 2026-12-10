@@ -1,0 +1,72 @@
+{
+  "benchmark_schema": 1,
+  "build": {
+    "binary_sha256": "80c0375bd92ee309421546b636bca186e0d5bb687077ba129c6791dd992d324e",
+    "git_head_at_measurement": "1514352921bea8e0e8d499f1fd688e7b0032e2228337313a1dcd33529a2843ad",
+    "query_binary_sha256": null,
+    "version": "kira-atac 0.1.0",
+    "working_tree_had_changes": true
+  },
+  "comparators": [],
+  "correctness": "All outputs passed independent Python oracles outside timed regions.",
+  "dataset": {
+    "barcode_query_rows": 1000,
+    "cache_bytes": 56030182,
+    "cache_sha256": "bd95b4bed75d6611772b8c59f97bdd536150250475e7c54049dda5d5d3dfa2bb",
+    "cell_count": 1000,
+    "feature_count": 5000,
+    "fragment_count": 1000000,
+    "gzip_tsv_bytes": 10693965,
+    "gzip_tsv_sha256": "4acdaf715a1fd1e77bc7a91d01fb715f90d3faec054050a7fa169efcc98d26f6",
+    "mex_bytes": 661786,
+    "mex_nonzeros": 182640,
+    "name": "synthetic-clustered-v1",
+    "plain_tsv_bytes": 41768546,
+    "plain_tsv_sha256": "0bee2b16d8c1fa7021ff18664e219dbec2ad5ba009dc6331199f400316da2f32",
+    "region_query_rows": 62
+  },
+  "host": {
+    "architecture": "x86_64",
+    "cpu": "12th Gen Intel(R) Core(TM) i7-12700",
+    "filesystem": "ext4",
+    "kernel_reported_memory_kib": 32066996,
+    "online_logical_cpus": 20,
+    "os_kernel": "7.0.0-44-generic",
+    "simd_backend": "AVX2",
+    "workload_threads": 1
+  },
+  "measurements": {
+    "pipeline_import_qc_matrix": {
+      "median_peak_rss_kib": 161936,
+      "median_wall_ns": 4029473330,
+      "trials": [
+        {
+          "peak_rss_kib": 161556,
+          "system_seconds": 0.1,
+          "user_seconds": 1.48,
+          "wall_ns": 1636488429
+        },
+        {
+          "peak_rss_kib": 161956,
+          "system_seconds": 0.1,
+          "user_seconds": 1.47,
+          "wall_ns": 4272234388
+        },
+        {
+          "peak_rss_kib": 161936,
+          "system_seconds": 0.1,
+          "user_seconds": 1.5,
+          "wall_ns": 4029473330
+        }
+      ]
+    }
+  },
+  "query_repeats_per_batch": null,
+  "temporary_storage": {
+    "cache_staging_payload": 56030182,
+    "matrix_staging_payload": 661786,
+    "peak_allocated_disk_bytes": null,
+    "per_safe_snapshot_payload": 56030182,
+    "pipeline_output_payload": 56860209
+  }
+}

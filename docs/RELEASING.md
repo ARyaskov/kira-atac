@@ -7,7 +7,7 @@ checksums are retained as workflow artifacts. A separate Linux job checks
 formatting, lint, analysis fixtures, dependencies and the crate publication
 dry run, and generates a CycloneDX SBOM.
 
-Native Linux x86_64 commands for a local candidate are:
+Run the local candidate checks on Linux x86_64 with these commands.
 
 ```sh
 cargo test --release --locked

@@ -1,0 +1,173 @@
+{
+  "binary_sha256": "80c0375bd92ee309421546b636bca186e0d5bb687077ba129c6791dd992d324e",
+  "cache_bytes": 46867583,
+  "dataset": "atac_pbmc_500_nextgem",
+  "decompressed_sha256": "d38b3c63b171e584e7294d94a90ec48c65897a78c0d14cc0e854c91796698313",
+  "expected_source_bytes": 110797499,
+  "feature_count": 200,
+  "fragment_rows": 812433,
+  "matrix_bytes": 191312,
+  "measurements": {
+    "import_katac": {
+      "median_peak_rss_kib": 136488,
+      "median_wall_ns": 473853429,
+      "trials": [
+        {
+          "peak_rss_kib": 136488,
+          "system_seconds": 0.07,
+          "user_seconds": 0.36,
+          "wall_ns": 478032266
+        },
+        {
+          "peak_rss_kib": 136512,
+          "system_seconds": 0.06,
+          "user_seconds": 0.36,
+          "wall_ns": 451945634
+        },
+        {
+          "peak_rss_kib": 136436,
+          "system_seconds": 0.07,
+          "user_seconds": 0.36,
+          "wall_ns": 473853429
+        }
+      ]
+    },
+    "insertion_matrix_mex": {
+      "median_peak_rss_kib": 56736,
+      "median_wall_ns": 206964265,
+      "trials": [
+        {
+          "peak_rss_kib": 56776,
+          "system_seconds": 0.01,
+          "user_seconds": 0.18,
+          "wall_ns": 205052016
+        },
+        {
+          "peak_rss_kib": 56736,
+          "system_seconds": 0.01,
+          "user_seconds": 0.18,
+          "wall_ns": 207622750
+        },
+        {
+          "peak_rss_kib": 56700,
+          "system_seconds": 0.01,
+          "user_seconds": 0.18,
+          "wall_ns": 206964265
+        }
+      ]
+    },
+    "region_query_cli": {
+      "median_peak_rss_kib": 53020,
+      "median_wall_ns": 37489294,
+      "trials": [
+        {
+          "peak_rss_kib": 53044,
+          "system_seconds": 0.01,
+          "user_seconds": 0.02,
+          "wall_ns": 38540566
+        },
+        {
+          "peak_rss_kib": 53020,
+          "system_seconds": 0.01,
+          "user_seconds": 0.01,
+          "wall_ns": 35974333
+        },
+        {
+          "peak_rss_kib": 52936,
+          "system_seconds": 0.01,
+          "user_seconds": 0.02,
+          "wall_ns": 37489294
+        }
+      ]
+    },
+    "snapatac_import": {
+      "median_peak_rss_kib": 337384,
+      "median_wall_ns": 1922540398,
+      "trials": [
+        {
+          "peak_rss_kib": 337400,
+          "system_seconds": 0.16,
+          "user_seconds": 1.74,
+          "wall_ns": 1915689302
+        },
+        {
+          "peak_rss_kib": 337384,
+          "system_seconds": 0.13,
+          "user_seconds": 1.78,
+          "wall_ns": 1927392057
+        },
+        {
+          "peak_rss_kib": 336512,
+          "system_seconds": 0.14,
+          "user_seconds": 1.77,
+          "wall_ns": 1922540398
+        }
+      ]
+    },
+    "snapatac_insertion_matrix_mex": {
+      "median_peak_rss_kib": 329424,
+      "median_wall_ns": 1160277964,
+      "trials": [
+        {
+          "peak_rss_kib": 329328,
+          "system_seconds": 0.13,
+          "user_seconds": 1.02,
+          "wall_ns": 1160277964
+        },
+        {
+          "peak_rss_kib": 330456,
+          "system_seconds": 0.11,
+          "user_seconds": 1.04,
+          "wall_ns": 1153346505
+        },
+        {
+          "peak_rss_kib": 329424,
+          "system_seconds": 0.14,
+          "user_seconds": 1.12,
+          "wall_ns": 1266794376
+        }
+      ]
+    },
+    "validate_bgzf": {
+      "median_peak_rss_kib": 4944,
+      "median_wall_ns": 156783343,
+      "trials": [
+        {
+          "peak_rss_kib": 4944,
+          "system_seconds": 0.0,
+          "user_seconds": 0.15,
+          "wall_ns": 7418060490
+        },
+        {
+          "peak_rss_kib": 4992,
+          "system_seconds": 0.0,
+          "user_seconds": 0.15,
+          "wall_ns": 155926572
+        },
+        {
+          "peak_rss_kib": 4848,
+          "system_seconds": 0.0,
+          "user_seconds": 0.15,
+          "wall_ns": 156783343
+        }
+      ]
+    }
+  },
+  "named_insertion_entries": 2329,
+  "observed_barcodes": 45705,
+  "producer": "Cell Ranger ATAC 2.0.0",
+  "producer_called_nuclei": 484,
+  "reference": "GRCh38-2020-A",
+  "region_query_rows": 11,
+  "retained_bgzf_bytes": 8168739,
+  "retained_bgzf_sha256": "c1131991a9218b1aa32ea6c70502b5bfd2d883e38bd277500ec090ea0d5a3d9f",
+  "snapatac_cache_bytes": 5535369,
+  "snapatac_matrix_bytes": 179056,
+  "snapatac_version": "2.10.0",
+  "source_license": "CC BY 4.0",
+  "source_prefix_bytes": 8388608,
+  "source_prefix_sha256": "87903903d66fb05b14dac598ed14e87dfd6dad41be9467cc261d543d37169978",
+  "source_url": "https://cf.10xgenomics.com/samples/cell-atac/2.0.0/atac_pbmc_500_nextgem/atac_pbmc_500_nextgem_fragments.tsv.gz",
+  "supporting_pairs": 2263375,
+  "version": "kira-atac 0.1.0"
+}
