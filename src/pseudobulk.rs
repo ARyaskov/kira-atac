@@ -1,0 +1,231 @@
+//! Exact integer aggregation using explicit biological sample identities.
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    io::{BufRead, Write},
+};
+
+use crate::{
+    Error, Result,
+    matrix::{AccessibilityMatrix, data_lines, valid_label},
+};
+
+pub struct Metadata {
+    headers: Vec<String>,
+    rows: HashMap<String, Vec<String>>,
+}
+
+impl Metadata {
+    /// Read a TSV with a named, unique key column. Keep identity and metadata fields together.
+    pub fn read(reader: impl BufRead, key: &str) -> Result<Self> {
+        let mut rows = data_lines(reader);
+        let (_, header) = rows.next().ok_or_else(|| invalid("metadata is empty"))??;
+        let headers: Vec<_> = header.split('\t').map(str::to_owned).collect();
+        if headers.iter().any(|field| !valid_label(field))
+            || headers.iter().collect::<HashSet<_>>().len() != headers.len()
+        {
+            return Err(invalid("metadata headers must be nonempty and unique"));
+        }
+        let key_column = headers
+            .iter()
+            .position(|header| header == key)
+            .ok_or_else(|| invalid(format!("metadata is missing the {key} column")))?;
+        let mut keyed = HashMap::new();
+        for row in rows {
+            let (line_number, line) = row?;
+            let fields = line.split('\t').map(str::to_owned).collect::<Vec<_>>();
+            if fields.len() != headers.len() || !valid_label(&fields[key_column]) {
+                return Err(invalid(format!(
+                    "metadata line {line_number}: invalid field count or key"
+                )));
+            }
+            if keyed.insert(fields[key_column].clone(), fields).is_some() {
+                return Err(invalid(format!(
+                    "metadata line {line_number}: duplicate {key}"
+                )));
+            }
+        }
+        Ok(Self {
+            headers,
+            rows: keyed,
+        })
+    }
+
+    pub fn value(&self, key: &str, column: &str) -> Result<&str> {
+        let index = self.column(column)?;
+        self.row(key).and_then(|row| value(row, index))
+    }
+
+    fn column(&self, name: &str) -> Result<usize> {
+        self.headers
+            .iter()
+            .position(|header| header == name)
+            .ok_or_else(|| invalid(format!("metadata is missing the {name} column")))
+    }
+
+    fn row(&self, key: &str) -> Result<&[String]> {
+        self.rows
+            .get(key)
+            .map(Vec::as_slice)
+            .ok_or_else(|| invalid(format!("metadata is missing a row for {key}")))
+    }
+}
+
+fn value(row: &[String], index: usize) -> Result<&str> {
+    let field = &row[index];
+    if !valid_label(field) {
+        return Err(invalid(
+            "required metadata contains an empty field or control character",
+        ));
+    }
+    Ok(field)
+}
+
+fn invalid(message: impl Into<String>) -> Error {
+    Error::Invalid(message.into())
+}
+
+pub struct GroupedCounts {
+    pub counts: AccessibilityMatrix,
+    grouping_columns: Vec<String>,
+    groups: Vec<(Vec<String>, usize)>,
+}
+
+impl GroupedCounts {
+    pub fn write_groups(&self, mut writer: impl Write) -> Result<()> {
+        writeln!(
+            writer,
+            "group_id\t{}\tcell_count",
+            self.grouping_columns.join("\t")
+        )?;
+        for (group, (fields, cells)) in self.counts.barcodes().iter().zip(&self.groups) {
+            writeln!(writer, "{group}\t{}\t{cells}", fields.join("\t"))?;
+        }
+        Ok(())
+    }
+}
+
+/// Aggregate raw feature counts by sample and optional strata. The sample_id
+/// field is always part of the key. Group IDs are stable for a fixed set of retained groups.
+pub fn aggregate(
+    matrix: &AccessibilityMatrix,
+    metadata: &Metadata,
+    group_by: &[String],
+    min_cells: usize,
+) -> Result<GroupedCounts> {
+    if min_cells == 0 {
+        return Err(invalid("minimum cells must be positive"));
+    }
+    let mut grouping_columns = vec!["sample_id".to_owned()];
+    let mut seen = HashSet::new();
+    for field in group_by {
+        if matches!(field.as_str(), "group_id" | "cell_count" | "barcode") || !seen.insert(field) {
+            return Err(invalid(format!(
+                "invalid or repeated grouping column: {field}"
+            )));
+        }
+        if field != "sample_id" {
+            grouping_columns.push(field.clone());
+        }
+    }
+    let indices = grouping_columns
+        .iter()
+        .map(|field| metadata.column(field))
+        .collect::<Result<Vec<_>>>()?;
+    let mut assignments: BTreeMap<Vec<String>, Vec<usize>> = BTreeMap::new();
+    for (cell, barcode) in matrix.barcodes().iter().enumerate() {
+        let row = metadata.row(barcode)?;
+        let group = indices
+            .iter()
+            .map(|&index| value(row, index).map(str::to_owned))
+            .collect::<Result<Vec<_>>>()?;
+        assignments.entry(group).or_default().push(cell);
+    }
+
+    let mut column_offsets = vec![0];
+    let mut row_indices = Vec::new();
+    let mut values = Vec::new();
+    let mut group_ids = Vec::new();
+    let mut groups = Vec::new();
+    for (keys, cells) in assignments {
+        if cells.len() < min_cells {
+            continue;
+        }
+        let mut feature_totals = BTreeMap::<usize, u64>::new();
+        for &cell in &cells {
+            let range = matrix.column_offsets()[cell]..matrix.column_offsets()[cell + 1];
+            for entry in range {
+                let total = feature_totals
+                    .entry(matrix.row_indices()[entry])
+                    .or_default();
+                *total = total
+                    .checked_add(matrix.values()[entry])
+                    .ok_or_else(|| invalid("pseudobulk feature count overflow"))?;
+            }
+        }
+        for (row, count) in feature_totals {
+            row_indices.push(row);
+            values.push(count);
+        }
+        column_offsets.push(values.len());
+        group_ids.push(format!("group-{}", group_ids.len() + 1));
+        groups.push((keys, cells.len()));
+    }
+    if groups.is_empty() {
+        return Err(invalid("no pseudobulk groups meet the minimum cell count"));
+    }
+    let counts = AccessibilityMatrix::from_csc(
+        matrix.features().to_vec(),
+        group_ids,
+        column_offsets,
+        row_indices,
+        values,
+    )?;
+    Ok(GroupedCounts {
+        counts,
+        grouping_columns,
+        groups,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::matrix::Feature;
+
+    #[test]
+    fn exact_counts_follow_named_sample_identity() {
+        let matrix = AccessibilityMatrix::from_csc(
+            vec![Feature {
+                id: "peak".into(),
+                contig: "chr1".into(),
+                start: 0,
+                end: 4,
+            }],
+            vec!["A".into(), "B".into(), "C".into()],
+            vec![0, 1, 2, 3],
+            vec![0, 0, 0],
+            vec![16_777_217, 5, 3],
+        )
+        .unwrap();
+        let metadata = Metadata::read(
+            b"barcode\tcell_type\tsample_id\nC\tB-cell\tsample-z\nB\tB-cell\tsample-a\nA\tB-cell\tsample-z\n".as_slice(),
+            "barcode",
+        ).unwrap();
+        let result = aggregate(&matrix, &metadata, &["cell_type".into()], 1).unwrap();
+        assert_eq!(result.counts.values(), &[5, 16_777_220]);
+        let mut groups = Vec::new();
+        result.write_groups(&mut groups).unwrap();
+        assert_eq!(
+            str::from_utf8(&groups).unwrap(),
+            "group_id\tsample_id\tcell_type\tcell_count\ngroup-1\tsample-a\tB-cell\t1\ngroup-2\tsample-z\tB-cell\t2\n"
+        );
+        assert_eq!(
+            aggregate(&matrix, &metadata, &[], 2)
+                .unwrap()
+                .counts
+                .values(),
+            &[16_777_220]
+        );
+    }
+}

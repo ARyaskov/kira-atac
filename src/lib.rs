@@ -11,11 +11,22 @@
 //! ```
 
 pub mod alignment;
+pub mod annotation;
 pub mod barcode;
 pub mod cache;
+pub mod coverage;
+pub mod differential;
 pub mod external_sort;
 pub mod fragment;
+pub mod gene_activity;
 mod hardware;
+pub mod matrix;
+pub mod motifs;
+pub mod multi_sample;
+pub mod normalization;
+pub mod peaks;
+pub mod pseudobulk;
+pub mod qc;
 
 pub use hardware::{Backend, Hardware};
 use std::{fmt, io};

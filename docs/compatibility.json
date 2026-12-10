@@ -1,0 +1,433 @@
+{
+  "schema_version": 1,
+  "project_version": "0.1.0",
+  "coordinate_model": "zero-based half-open; adjusted endpoints start and end-1",
+  "count_matrix_axes": [
+    "features",
+    "cells"
+  ],
+  "assays": [
+    "bulk paired-end ATAC",
+    "scATAC fragment",
+    "snATAC fragment",
+    "multiome ATAC modality fragment"
+  ],
+  "formats": [
+    {
+      "name": "SAM",
+      "direction": "input",
+      "validation": "paired synthetic oracle"
+    },
+    {
+      "name": "BAM",
+      "direction": "input",
+      "validation": "paired synthetic oracle"
+    },
+    {
+      "name": "CRAM",
+      "direction": "input",
+      "validation": "decoder delegated, unverified"
+    },
+    {
+      "name": "fragments TSV",
+      "direction": "both",
+      "validation": "public fixture"
+    },
+    {
+      "name": "gzip or BGZF",
+      "direction": "input",
+      "validation": "concatenated gzip and BAM fixture"
+    },
+    {
+      "name": "gzip",
+      "direction": "output",
+      "validation": "public MEX fixture"
+    },
+    {
+      "name": "KATAC v1",
+      "direction": "both",
+      "validation": "independent binary fixture and public queries"
+    },
+    {
+      "name": "BED",
+      "direction": "both",
+      "validation": "coordinate columns and explicit BED6 annotation"
+    },
+    {
+      "name": "genome sizes",
+      "direction": "input",
+      "validation": "coordinate bound checks"
+    },
+    {
+      "name": "KIRA Peaks MEX",
+      "direction": "both",
+      "validation": "named raw and real matrices tested with SciPy"
+    },
+    {
+      "name": "Matrix Market",
+      "direction": "both",
+      "validation": "integer and real sparse coordinate"
+    },
+    {
+      "name": "bedGraph",
+      "direction": "output",
+      "validation": "native weighted and unweighted segment fixtures"
+    },
+    {
+      "name": "TSV",
+      "direction": "both",
+      "validation": "explicit keyed table schemas"
+    }
+  ],
+  "reference_profiles": [
+    {
+      "tool": "Signac",
+      "version": "1.17.1",
+      "operation": "TF-IDF methods 1 to 4",
+      "evidence": "pinned source formulas and independent numeric fixtures",
+      "differential_executable": false
+    },
+    {
+      "tool": "Cell Ranger ATAC",
+      "version": "2.2",
+      "operation": "five-column fragment input and +4/-5 half-open coordinate shift",
+      "evidence": "pinned format documentation and synthetic SAM/BAM fixture",
+      "differential_executable": false
+    }
+  ],
+  "unsupported": [
+    "FASTQ-to-fragments",
+    "10x HDF5",
+    "AnnData H5AD",
+    "BigWig",
+    "TBI/CSI",
+    "GTF/GFF3/KREF",
+    "MACS3",
+    "de novo motif scanning",
+    "chromVAR deviations",
+    "automated cell calling",
+    "cell multiplet calling",
+    "multi-library cache merging",
+    "combined RNA and ATAC objects",
+    "ArchR Arrow files",
+    "batch-aware differential models"
+  ],
+  "commands": {
+    "run": {
+      "description": "Import, quality-control, filter and analyze a single fragment library",
+      "options": [
+        "--blacklist",
+        "--coordinates",
+        "--counting",
+        "--fragments",
+        "--help",
+        "--library",
+        "--lsi-components",
+        "--min-fragments",
+        "--min-tss-enrichment",
+        "--out",
+        "--peaks",
+        "--reference",
+        "--sample",
+        "--sizes",
+        "--tfidf",
+        "--tss"
+      ]
+    },
+    "validate": {
+      "description": "Validate a fragment TSV or an explicitly selected KATAC cache",
+      "options": [
+        "--cache",
+        "--help",
+        "--input"
+      ]
+    },
+    "import-fragments": {
+      "description": "Import a single sample and library into an indexed KATAC cache",
+      "options": [
+        "--coordinates",
+        "--help",
+        "--input",
+        "--library",
+        "--output",
+        "--reference",
+        "--sample",
+        "--sizes"
+      ]
+    },
+    "export-fragments": {
+      "description": "Export KATAC fragments as TSV",
+      "options": [
+        "--help",
+        "--input",
+        "--output"
+      ]
+    },
+    "inspect": {
+      "description": "Report cache metadata and the row count",
+      "options": [
+        "--help",
+        "--input"
+      ]
+    },
+    "query": {
+      "description": "Query a cache by half-open interval or barcode",
+      "options": [
+        "--barcode",
+        "--contig",
+        "--end",
+        "--help",
+        "--input",
+        "--output",
+        "--start"
+      ]
+    },
+    "sort-fragments": {
+      "description": "Sort a fragment TSV by contig, coordinates, barcode and strand",
+      "options": [
+        "--help",
+        "--input",
+        "--output",
+        "--run-bytes",
+        "--temp-dir"
+      ]
+    },
+    "dedup": {
+      "description": "Collapse identical fragment TSV rows and sum read support",
+      "options": [
+        "--help",
+        "--input",
+        "--output",
+        "--run-bytes",
+        "--temp-dir"
+      ]
+    },
+    "filter-fragments": {
+      "description": "Filter fragment TSV rows by length and read support",
+      "options": [
+        "--help",
+        "--input",
+        "--max-length",
+        "--min-length",
+        "--min-support",
+        "--output"
+      ]
+    },
+    "barcode-correct": {
+      "description": "Correct exact or unambiguous one-substitution fragment barcodes",
+      "options": [
+        "--drop-unmatched",
+        "--help",
+        "--input",
+        "--output",
+        "--whitelist"
+      ]
+    },
+    "fragments": {
+      "description": "Convert paired alignments into coordinate-collapsed fragments",
+      "options": [
+        "--barcode-tag",
+        "--bulk-barcode",
+        "--exclude-marked-duplicates",
+        "--help",
+        "--input",
+        "--max-length",
+        "--max-pending-pairs",
+        "--min-length",
+        "--min-mapq",
+        "--output",
+        "--reference-fasta",
+        "--tn"
+      ]
+    },
+    "coverage": {
+      "description": "Write fragment-body or insertion coverage as bedGraph",
+      "options": [
+        "--help",
+        "--input",
+        "--mode",
+        "--output",
+        "--weight-by-support"
+      ]
+    },
+    "unify-peaks": {
+      "description": "Merge overlapping and adjacent peak intervals",
+      "options": [
+        "--help",
+        "--input",
+        "--max-gap",
+        "--output"
+      ]
+    },
+    "call-peaks": {
+      "description": "Call enriched fixed-width insertion windows from a KATAC cache",
+      "options": [
+        "--bin-size",
+        "--help",
+        "--input",
+        "--max-q",
+        "--min-insertions",
+        "--out",
+        "--sizes"
+      ]
+    },
+    "consensus-peaks": {
+      "description": "Retain bases supported by multiple independent peak sets",
+      "options": [
+        "--help",
+        "--input",
+        "--min-samples",
+        "--out"
+      ]
+    },
+    "annotate-peaks": {
+      "description": "Annotate peaks with overlap and nearest-TSS relationships",
+      "options": [
+        "--genes",
+        "--help",
+        "--input",
+        "--out",
+        "--sizes",
+        "--upstream"
+      ]
+    },
+    "gene-activity": {
+      "description": "Count accessibility in annotated gene bodies and promoters",
+      "options": [
+        "--counting",
+        "--genes",
+        "--help",
+        "--input",
+        "--out",
+        "--region",
+        "--sizes",
+        "--upstream"
+      ]
+    },
+    "fragment-stats": {
+      "description": "Report a fragment TSV's length distribution and supporting read pairs",
+      "options": [
+        "--help",
+        "--input",
+        "--output"
+      ]
+    },
+    "qc": {
+      "description": "Calculate per-cell fragment quality metrics from a KATAC cache",
+      "options": [
+        "--blacklist",
+        "--help",
+        "--input",
+        "--mitochondrial-contigs",
+        "--out",
+        "--peaks",
+        "--sizes",
+        "--tss",
+        "--tss-center-radius",
+        "--tss-flank-end",
+        "--tss-flank-start"
+      ]
+    },
+    "filter-cells": {
+      "description": "Keep cells meeting a minimum fragment row count in a new cache",
+      "options": [
+        "--help",
+        "--input",
+        "--min-fragments",
+        "--output"
+      ]
+    },
+    "select-features": {
+      "description": "Report selected peaks by total count and number of cells with nonzero counts",
+      "options": [
+        "--help",
+        "--input",
+        "--min-cells",
+        "--min-count",
+        "--output"
+      ]
+    },
+    "tfidf": {
+      "description": "Normalize sparse integer counts into a separate real-valued matrix",
+      "options": [
+        "--help",
+        "--idf",
+        "--input",
+        "--method",
+        "--out",
+        "--scale"
+      ]
+    },
+    "lsi": {
+      "description": "Compute sparse latent semantic indexing from a normalized matrix",
+      "options": [
+        "--components",
+        "--help",
+        "--input",
+        "--max-iterations",
+        "--memory-limit",
+        "--out",
+        "--oversampling",
+        "--seed",
+        "--tolerance"
+      ]
+    },
+    "motif-enrichment": {
+      "description": "Test motif presence enrichment in selected peaks against a peak universe",
+      "options": [
+        "--background",
+        "--help",
+        "--occurrences",
+        "--out",
+        "--selected"
+      ]
+    },
+    "merge-matrices": {
+      "description": "Concatenate same-reference matrices with sample-scoped cell identities",
+      "options": [
+        "--help",
+        "--input",
+        "--out"
+      ]
+    },
+    "pseudobulk": {
+      "description": "Sum raw counts by independent sample and optional metadata strata",
+      "options": [
+        "--group-by",
+        "--help",
+        "--input",
+        "--metadata",
+        "--min-cells",
+        "--out"
+      ]
+    },
+    "differential": {
+      "description": "Compare two conditions using one pseudobulk column per independent sample",
+      "options": [
+        "--contrast",
+        "--help",
+        "--input",
+        "--metadata",
+        "--min-replicates",
+        "--out",
+        "--permutations",
+        "--seed"
+      ]
+    },
+    "matrix": {
+      "description": "Construct a sparse features-by-cells matrix from a KATAC cache",
+      "options": [
+        "--bin-size",
+        "--counting",
+        "--features",
+        "--format",
+        "--help",
+        "--input",
+        "--out",
+        "--sizes",
+        "--type",
+        "--weight-by-support"
+      ]
+    }
+  }
+}
