@@ -378,3 +378,28 @@ fn streaming_calls_agree_with_indexed_workflow() {
     assert!(!run("bad").status.success());
     assert!(!root.join("bad").exists());
 }
+
+#[test]
+fn perfect_background_ties_can_make_the_nominal_floor_unreachable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut records = String::new();
+    let mut background = String::new();
+    for i in 0..99 {
+        records.push_str(&format!("chr1\t1\t3\tbg{i}\t1\n"));
+        background.push_str(&format!("bg{i}\n"));
+    }
+    records.push_str("chr1\t1\t3\tcandidate\t1\n");
+    write_inputs(root, records);
+    fs::write(root.join("controls"), background).unwrap();
+    let outcome = workflow(root, &["--background-barcodes", "controls"]);
+    assert!(outcome.status.success());
+    assert!(String::from_utf8_lossy(&outcome.stderr).contains("At most 0 could pass"));
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("out/qc/cell_selection.json")).unwrap())
+            .unwrap();
+    assert_eq!(report["cell_call_minimum_attainable_q"], 0.01);
+    assert_eq!(report["cell_call_testable_barcodes"], 1);
+    assert_eq!(report["cell_call_optimistic_upper_bound"], 0);
+    assert_eq!(report["called_cells"], 0);
+}

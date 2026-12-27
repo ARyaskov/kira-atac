@@ -372,12 +372,15 @@ struct CallEvidence {
 struct CallCalibration {
     evidence: Vec<CallEvidence>,
     minimum_attainable_q: Option<f64>,
+    testable: usize,
+    optimistic_calls: usize,
 }
 
 fn background_evidence(
     cells: &[CellQc],
     background: &HashSet<String>,
     bins_per_octave: Option<u32>,
+    threshold: f64,
 ) -> Result<CallCalibration> {
     let mut calibration = BTreeMap::<u64, Vec<Score>>::new();
     for cell in cells
@@ -402,6 +405,7 @@ fn background_evidence(
 
     let mut evidence = vec![CallEvidence::default(); cells.len()];
     let mut tests = Vec::new();
+    let mut best_p = Vec::new();
     let mut attainable_ranks = BTreeMap::<usize, usize>::new();
     for (index, cell) in cells.iter().enumerate() {
         if background.contains(&cell.barcode) {
@@ -410,6 +414,9 @@ fn background_evidence(
         if let Some(score) = Score::for_cell(cell)
             && let Some(scores) = calibration.get(&score.depth_bin(bins_per_octave))
         {
+            // Even a perfect FRiP ties controls with every fragment in peaks.
+            let below_one = scores.partition_point(|s| s.in_peaks < s.fragments);
+            best_p.push((1 + scores.len() - below_one) as f64 / (1 + scores.len()) as f64);
             let lower = scores.partition_point(|control| control.cmp(&score).is_lt());
             evidence[index] = CallEvidence {
                 background_count: scores.len(),
@@ -445,7 +452,20 @@ fn background_evidence(
             evidence[index].q = Some(adjusted);
         }
     }
+    // BY step-up over the same family. Unmatched candidates have p=1 and
+    // remain unavailable, even if the user explicitly sets the threshold to 1.
+    best_p.sort_unstable_by(f64::total_cmp);
+    let optimistic_calls = best_p
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(i, p)| {
+            ((p * m as f64 * harmonic / (i + 1) as f64).min(1.) <= threshold).then_some(i + 1)
+        })
+        .unwrap_or(0);
     Ok(CallCalibration {
+        testable: best_p.len(),
+        optimistic_calls,
         evidence,
         minimum_attainable_q,
     })
@@ -562,7 +582,14 @@ pub fn select(
     };
     let calibration = background
         .as_ref()
-        .map(|list| background_evidence(&report.cells, list, bins_per_octave))
+        .map(|list| {
+            background_evidence(
+                &report.cells,
+                list,
+                bins_per_octave,
+                filters.cell_call_max_q.unwrap_or(0.05),
+            )
+        })
         .transpose()?;
     let minimum_attainable_q = calibration
         .as_ref()
@@ -703,6 +730,15 @@ pub fn select(
     legacy.flush()?;
     decisions.flush()?;
 
+    if let Some(calibration) = &calibration
+        && called_cells == 0
+        && calibration.testable > 0
+    {
+        eprintln!(
+            "warning: zero empirical calls among {} testable barcodes. At most {} could pass with FRiP 1 under these controls. Check background coverage before interpreting an empty result.",
+            calibration.testable, calibration.optimistic_calls
+        );
+    }
     let mut summary = writer(directory, "cell_selection.json")?;
     let method = if whitelist.is_some() {
         "external_barcodes"
@@ -742,6 +778,14 @@ pub fn select(
         ("cell_call_max_q", json(called_threshold)),
         ("background_beta_binomial_moments", moments),
         ("cell_call_minimum_attainable_q", json(minimum_attainable_q)),
+        (
+            "cell_call_testable_barcodes",
+            json(calibration.as_ref().map(|c| c.testable)),
+        ),
+        (
+            "cell_call_optimistic_upper_bound",
+            json(calibration.as_ref().map(|c| c.optimistic_calls)),
+        ),
         (
             "cell_call_depth_bins_per_octave",
             json(called_threshold.and(bins_per_octave)),
@@ -805,7 +849,7 @@ mod tests {
                 let mut background = background_names.clone();
                 background.remove(&candidate.barcode);
                 Ok(
-                    background_evidence(&cells, &background, Some(1))?.evidence[index]
+                    background_evidence(&cells, &background, Some(1), 0.05)?.evidence[index]
                         .p
                         .unwrap(),
                 )

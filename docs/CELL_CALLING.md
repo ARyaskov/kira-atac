@@ -110,3 +110,20 @@ specific cell depth. This single-library comparison uses producer peaks
 and callset labels, so it measures neither biological sensitivity nor
 specificity. For this fixture a matching external callset is appropriate
 when retaining producer-called cells is the goal.
+
+## Interpreting an empty result
+
+The global `cell_call_minimum_attainable_q` is a nominal lower bound.
+It assumes every candidate can exceed every matched control. A control
+with FRiP 1 cannot be exceeded. The diagnostic
+`cell_call_optimistic_upper_bound` counts the maximum calls possible
+when every matched candidate has FRiP 1, with the observed control ties,
+depth bins, BY family size and user threshold held fixed. Unmatched
+barcodes remain untestable. `cell_call_testable_barcodes` gives the
+number with at least one matched control. Both values are null when
+empirical tests are disabled.
+
+For one candidate with 99 controls all at FRiP 1, the nominal floor is
+0.01. The best possible empirical p-value is 1, giving zero possible
+calls at 0.05. A zero upper bound is a resolution warning. It says
+nothing about the presence of cells. See the [two full-depth libraries](PUBLIC_ATAC_CHEMISTRY_VALIDATION.md).
