@@ -58,11 +58,24 @@ def upper(k, n, alpha):
     return 1.0 if k == n else float(beta.isf(alpha, k + 1, n - k))
 
 
-def fit(path, source, fpr, confidence):
+def subsample(depth, hits, fraction, seed):
+    rng = np.random.default_rng(seed)
+    kept = rng.binomial(hits, fraction)
+    return kept + rng.binomial(depth - hits, fraction), kept
+
+
+def fit(path, source, fpr, confidence, retain_percent=100, seed=78261):
+    if not 1 <= retain_percent <= 100 or seed < 0:
+        raise ValueError("Expected 1 to 100 percent and a nonnegative seed")
     if not valid(source) or not 0 < fpr < 1 or not 0 < confidence < 1:
         raise ValueError("Invalid label source or probability")
     library, rows = read(path)
     depth, hits, cell, background = arrays(rows)
+    if retain_percent < 100:
+        stream = np.random.SeedSequence([seed, retain_percent]).spawn(1)[0]
+        depth, hits = subsample(depth, hits, retain_percent / 100, stream)
+        background &= depth > 0
+        source = f"{source}.retain-{retain_percent}.seed-{seed}.numpy-{np.__version__}"
     n, m = int(cell.sum()), int(background.sum())
     if not min(n, m):
         raise ValueError("Need labelled cells and observed negative controls")
@@ -155,13 +168,17 @@ def main():
     train.add_argument("--source", required=True)
     train.add_argument("--maximum-fpr", type=float, default=0.001)
     train.add_argument("--confidence", type=float, default=0.95)
+    train.add_argument("--retain-percent", type=int, default=100,
+                       help="Thin training fragments to this percentage before fitting")
+    train.add_argument("--seed", type=int, default=78261, help="Training subsampling seed")
     test = modes.add_parser("evaluate")
     test.add_argument("binary", type=Path)
     test.add_argument("holdout", type=Path)
     test.add_argument("model", type=Path)
     args = parser.parse_args()
     if args.mode == "fit":
-        model, stats = fit(args.training, args.source, args.maximum_fpr, args.confidence)
+        model, stats = fit(args.training, args.source, args.maximum_fpr, args.confidence,
+                           args.retain_percent, args.seed)
         with args.model.open("x") as handle:
             print(json.dumps(model, indent=2), file=handle)
         print(json.dumps(stats))

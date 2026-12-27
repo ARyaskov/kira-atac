@@ -84,3 +84,44 @@ vulnerable. Avoid transferring these thresholds to shallow libraries.
 
 - [Training metrics](https://cf.10xgenomics.com/samples/cell-arc/2.0.0/pbmc_unsorted_10k/pbmc_unsorted_10k_per_barcode_metrics.csv)
 - [Holdout metrics](https://cf.10xgenomics.com/samples/cell-arc/2.0.0/pbmc_granulocyte_sorted_3k/pbmc_granulocyte_sorted_3k_per_barcode_metrics.csv)
+
+## Matching a planned reduction in ATAC depth
+
+Use `--retain-percent` when the expected retained fragment fraction
+relative to an independent labelled library is known before evaluation.
+Supply an integer from 1 to 100. The seed defaults to 78261. The model
+records the sampling fraction, seed and NumPy version in the label source
+when subsampling is used. Preserve the training file and its row order.
+Apply the resulting model directly to the target counts at their observed
+depth. Do not thin the target again.
+
+~~~sh
+python scripts/calibrate_cells.py fit training.tsv.gz shallow.json \
+  --source ARC-RNA-proxy --retain-percent 10 --seed 78261
+python scripts/check_cell_depth_transfer.py target/debug/kira-atac \
+  training.tsv.gz holdout.tsv.gz model.json
+~~~
+
+Here `model.json` is the full-depth model. The benchmark thins the
+training and holdout libraries with independent random streams. For
+each barcode it draws two independent binomial counts for fragments
+inside and outside the fixed peak union. It keeps the original RNA
+labels. Positives with zero remaining fragments stay in the denominator.
+Only negatives still observed in ATAC enter the background rate.
+The full-depth and newly trained policies see identical holdout counts.
+The default confidence and maximum background rate remain unchanged.
+
+| Retention | Training policy | Minimum peak fragments | RNA positives retained | Observed RNA negatives selected | Unknown calls |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 10% | Full | 500 | 2253 / 2712 | 0 / 120763 | 22 |
+| 10% | Matched | 50 | 2616 / 2712 | 5 / 120763 | 49 |
+| 1% | Full | 500 | 1 / 2712 | 0 / 22218 | 0 |
+| 1% | Matched | 10 | 2580 / 2712 | 1 / 22218 | 46 |
+
+These are paired sensitivity checks on one random draw per depth in
+NumPy 2.5.5. All fits selected zero minimum FRiP. The experiment
+conditions on full-depth peaks and independently discarded fragments.
+A new shallow assay can also change peak discovery, molecular complexity
+and ambient contamination. Confirm transfer with separate controls at
+the intended chemistry and depth. Choosing a retention fraction by
+holdout performance invalidates its use as independent evidence.
