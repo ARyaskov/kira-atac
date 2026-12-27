@@ -73,6 +73,9 @@ pub struct PeakDesign {
     /// Complete positive integer per-base exposure track for local tests.
     #[arg(long)]
     pub background_weights: Option<PathBuf>,
+    /// Conditional beta-binomial correlation from independent controls (zero uses the binomial bound).
+    #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
+    pub background_rho: f64,
     /// Use refined or tested intervals as the first three local BED columns.
     #[arg(long, value_enum, default_value = "refined")]
     pub peak_boundaries: PeakBoundaries,
@@ -99,6 +102,7 @@ pub fn analyze(
             || design.unmappable.is_some()
             || !design.background_radii.is_empty()
             || design.background_weights.is_some()
+            || design.background_rho != 0.0
             || design.local_block_bins.is_some()
             || design.peak_boundaries != PeakBoundaries::Refined)
     {
@@ -200,7 +204,8 @@ fn local_analysis(
         .as_ref()
         .map(|path| BackgroundWeights::read(buffered_input(File::open(path)?)?, sizes))
         .transpose()?;
-    let plan = local::LocalPlan::new(sizes, options, &masks, radii, weights.as_ref())?;
+    let test = local::LocalTest::new(radii, design.background_rho)?;
+    let plan = local::LocalPlan::new(sizes, options, &masks, test, weights.as_ref())?;
     for peak in call(&plan)? {
         let (start, end) = match design.peak_boundaries {
             PeakBoundaries::Refined => (peak.start, peak.end),

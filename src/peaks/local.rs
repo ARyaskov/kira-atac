@@ -160,7 +160,8 @@ pub fn call_local_peaks_with_weights<'a>(
     radii: &[u64],
     weights: Option<&BackgroundWeights>,
 ) -> Result<Vec<LocalPeak>> {
-    let plan = LocalPlan::new(genome_sizes, options, excluded, radii, weights)?;
+    let test = LocalTest::new(radii, 0.0)?;
+    let plan = LocalPlan::new(genome_sizes, options, excluded, test, weights)?;
     plan.call_grouped(
         fragments.into_iter().map(|f| Ok(InputRow::Borrowed(f))),
         None,
@@ -173,12 +174,41 @@ pub(super) enum InputRow<'a> {
     Owned(crate::fragment::Fragment),
 }
 
+/// Fix the eligible radii and correlation before examining the tested cuts.
+#[derive(Clone, Copy)]
+pub(super) struct LocalTest<'a> {
+    radii: &'a [u64],
+    rho: f64,
+}
+
+impl<'a> LocalTest<'a> {
+    pub(super) fn new(radii: &'a [u64], rho: f64) -> Result<Self> {
+        if radii.is_empty() || radii.contains(&0) {
+            return Err(invalid(
+                "local peak calling requires positive background radii",
+            ));
+        }
+        if !(0.0..1.0).contains(&rho) {
+            return Err(invalid("background rho must be finite and in [0, 1)"));
+        }
+        Ok(Self { radii, rho })
+    }
+
+    fn probability(self, trials: u64, observed: u64, p: f64) -> f64 {
+        let binomial = binomial_bound(trials, observed, p);
+        if self.rho == 0.0 || binomial == 1.0 {
+            return binomial;
+        }
+        binomial.max(beta_binomial_tail(trials, observed, p, self.rho))
+    }
+}
+
 pub(super) struct LocalPlan<'a> {
     lengths: HashMap<&'a str, u64>,
     masks: HashMap<&'a str, Mask>,
     n_bins: u64,
     options: &'a PeakOptions,
-    radii: &'a [u64],
+    test: LocalTest<'a>,
     weights: Option<&'a BackgroundWeights>,
 }
 
@@ -190,7 +220,7 @@ impl<'a> LocalPlan<'a> {
         lexical: bool,
     ) -> Result<Vec<LocalPeak>> {
         let plan = self;
-        let (options, radii, weights) = (self.options, self.radii, self.weights);
+        let (options, test, weights) = (self.options, self.test, self.weights);
         let empty_mask = Mask::default();
         let mut called = Vec::new();
         let mut cuts = BTreeMap::<u64, [u64; 2]>::new();
@@ -231,7 +261,7 @@ impl<'a> LocalPlan<'a> {
                     &Exposure::new(plan.masks.get(name).unwrap_or(&empty_mask), weights, name),
                     std::mem::take(&mut cuts),
                     options,
-                    radii,
+                    test,
                     &mut called,
                 );
             }
@@ -257,7 +287,7 @@ impl<'a> LocalPlan<'a> {
                 ),
                 cuts,
                 options,
-                radii,
+                test,
                 &mut called,
             );
         }
@@ -269,15 +299,10 @@ impl<'a> LocalPlan<'a> {
         genome_sizes: &'a [(String, u64)],
         options: &'a PeakOptions,
         excluded: &'a [Feature],
-        radii: &'a [u64],
+        test: LocalTest<'a>,
         weights: Option<&'a BackgroundWeights>,
     ) -> Result<Self> {
         validate_options(options)?;
-        if radii.is_empty() || radii.contains(&0) {
-            return Err(invalid(
-                "local peak calling requires positive background radii",
-            ));
-        }
         let lengths = contig_lengths(genome_sizes)?;
         if let Some(weights) = weights {
             weights.check_genome(&lengths)?;
@@ -326,7 +351,7 @@ impl<'a> LocalPlan<'a> {
             masks,
             n_bins,
             options,
-            radii,
+            test,
             weights,
         })
     }
@@ -341,7 +366,12 @@ impl<'a> LocalPlan<'a> {
             return Err(invalid("local block size must be positive"));
         }
         let width = self.options.bin_size.saturating_mul(block_bins);
-        let radius = *self.radii.iter().max().expect("validated positive radii");
+        let radius = *self
+            .test
+            .radii
+            .iter()
+            .max()
+            .expect("validated positive radii");
         let keep = |f: &FragmentRef<'_>| selected.is_none_or(|ids| ids.contains(f.barcode));
         let empty_mask = Mask::default();
         let mut occupied = BTreeMap::<&str, BTreeSet<u64>>::new();
@@ -389,7 +419,7 @@ impl<'a> LocalPlan<'a> {
                     &exposure,
                     cuts,
                     self.options,
-                    self.radii,
+                    self.test,
                     &mut called,
                 );
             }
@@ -426,7 +456,7 @@ fn analyze_contig(
     exposure: &Exposure<'_>,
     cuts: BTreeMap<u64, [u64; 2]>,
     options: &PeakOptions,
-    radii: &[u64],
+    test: LocalTest<'_>,
     called: &mut Vec<LocalPeak>,
 ) {
     let index = CutIndex::new(cuts);
@@ -446,7 +476,7 @@ fn analyze_contig(
         let bin_mass = exposure.mass(start, end);
         let mut per_endpoint = [0.0_f64; 2];
         let mut testable = true;
-        for &radius in radii {
+        for &radius in test.radii {
             let left = start.saturating_sub(radius);
             let right = end.saturating_add(radius).min(length);
             let local_mass = exposure.mass(left, right);
@@ -459,7 +489,7 @@ fn analyze_contig(
             // in the neighborhood and use the bin's fraction of its mass.
             let totals = index.counts(index.lower_bound(left), index.lower_bound(right));
             for endpoint in 0..2 {
-                per_endpoint[endpoint] = per_endpoint[endpoint].max(binomial_bound(
+                per_endpoint[endpoint] = per_endpoint[endpoint].max(test.probability(
                     totals[endpoint],
                     counts[endpoint],
                     bin_mass[endpoint] as f64 / local_mass[endpoint] as f64,
@@ -504,6 +534,36 @@ fn analyze_contig(
     }
 }
 
+// Bound the cost of summing the exact tail. Larger neighborhoods supply a
+// valid but uninformative bound of one and still count in the BY family.
+const MAX_BETA_BINOMIAL_TRIALS: u64 = 65_536;
+
+fn beta_binomial_tail(trials: u64, observed: u64, p: f64, rho: f64) -> f64 {
+    if observed == 0 || p >= 1.0 || trials > MAX_BETA_BINOMIAL_TRIALS {
+        return 1.0;
+    }
+    if p <= 0.0 {
+        return f64::MIN_POSITIVE;
+    }
+
+    // Use alpha and beta multiplied by rho to avoid division by small rho.
+    // Start in the far tail, avoiding cancellation in 1 - CDF.
+    let a = p * (1.0 - rho);
+    let b = (1.0 - p) * (1.0 - rho);
+    let mut log_mass = (0..trials)
+        .map(|i| -(b / (a + i as f64 * rho)).ln_1p())
+        .sum::<f64>();
+    let mut tail = log_mass.exp();
+    for k in (observed + 1..=trials).rev() {
+        let failures = (trials - k) as f64;
+        let k = k as f64;
+        let ratio = (k / (failures + 1.0)) * ((b + failures * rho) / (a + (k - 1.0) * rho));
+        log_mass += ratio.ln();
+        tail += log_mass.exp();
+    }
+    tail.clamp(f64::MIN_POSITIVE, 1.0)
+}
+
 // Sum a fixed-size prefix and bound the remaining terms by a decreasing integral.
 fn harmonic_upper_bound(n: u64) -> f64 {
     let direct = n.min(4096);
@@ -518,6 +578,15 @@ fn harmonic_upper_bound(n: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deep_neighborhoods_keep_conservative_probability() {
+        assert_eq!(
+            beta_binomial_tail(MAX_BETA_BINOMIAL_TRIALS + 1, 100, 0.1, 0.05),
+            1.0
+        );
+        assert!((beta_binomial_tail(1, 1, 0.125, 0.9) - 0.125).abs() < 1e-15);
+    }
 
     #[test]
     fn mask_exposure_and_hypotheses_match_basewise_counts() {

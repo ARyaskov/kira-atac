@@ -372,3 +372,94 @@ fn grouped_adjusted_input_matches_global_cache_family_and_rejects_split_contigs(
     assert!(!raw("bad.bed").status.success());
     assert!(!fixture.path("bad.bed").exists());
 }
+
+#[test]
+fn calibrated_background_tail_is_shared_by_cache_and_stream_callers() {
+    let fragments = (0..30)
+        .map(|i| {
+            let start = if i < 20 { 410 } else { 250 };
+            fragment(format!("cell{i:02}"), start, start + 2)
+        })
+        .collect::<Vec<_>>();
+    let text = fragments
+        .iter()
+        .map(|row| {
+            format!(
+                "chr1\t{}\t{}\t{}\t{}\n",
+                row.start, row.end, row.barcode, row.support,
+            )
+        })
+        .collect::<String>();
+    let fixture = Fixture::new("chr1\t1000\n", fragments);
+    fixture.write("adjusted.tsv", &text);
+    let base = [
+        "--method",
+        "local",
+        "--background-radius",
+        "200",
+        "--peak-boundaries",
+        "tested",
+    ];
+    let nominal = fixture.result(
+        "nominal.bed",
+        &[base.as_slice(), &["--max-q", "0.01"]].concat(),
+    );
+    assert!(
+        nominal
+            .lines()
+            .any(|line| line.starts_with("chr1\t400\t500\t"))
+    );
+    let adjusted = ["--background-rho", "0.05"];
+    let corrected = fixture.result(
+        "corrected.bed",
+        &[base.as_slice(), &["--max-q", "0.01"], &adjusted].concat(),
+    );
+    assert!(corrected.is_empty());
+
+    let options = [base.as_slice(), &["--max-q", "1"], &adjusted].concat();
+    let cached = fixture.result("cached.bed", &options);
+    let row = cached
+        .lines()
+        .find(|line| line.starts_with("chr1\t400\t500\t"))
+        .unwrap();
+    let fields: Vec<_> = row.split('\t').collect();
+    let observed: f64 = fields[5].parse().unwrap();
+    // Direct beta-binomial PMF sum for N=30, X>=20, a=3.8, b=15.2,
+    // doubled for the two endpoint classes.
+    assert!((observed - 0.001_292_001_778_120_186_4).abs() < 1e-14);
+    let output = Command::new(env!("CARGO_BIN_EXE_kira-atac"))
+        .current_dir(fixture.dir.path())
+        .args([
+            "call-peaks",
+            "--input",
+            "adjusted.tsv",
+            "--adjusted-fragments",
+            "--sizes",
+            "genome.sizes",
+            "--bin-size",
+            "100",
+            "--out",
+            "grouped.bed",
+        ])
+        .args(&options)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.path("grouped.bed")).unwrap(),
+        cached
+    );
+
+    for rho in ["NaN", "-0.01", "1"] {
+        let output = fixture.peaks(
+            "invalid.bed",
+            &[base.as_slice(), &["--background-rho", rho]].concat(),
+        );
+        assert!(!output.status.success());
+        assert!(!fixture.path("invalid.bed").exists());
+    }
+}
