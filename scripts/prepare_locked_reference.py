@@ -37,25 +37,61 @@ def directory_digest(source, snapshots):
     return digest.hexdigest()
 
 
-def fasta_lengths(path):
+def scan_fasta(path, hash_sequences):
     lengths = {}
+    hashes = {}
     name = None
+    digest = None
     with gzip.open(path, "rt", encoding="ascii") as stream:
         for line in stream:
             line = line.rstrip()
             if line.startswith(">"):
+                if digest is not None:
+                    hashes[name] = digest.hexdigest()
                 fields = line[1:].split()
                 if not fields or fields[0] in lengths:
                     raise ValueError("Missing or repeated FASTA contig")
                 name = fields[0]
                 lengths[name] = 0
+                if hash_sequences:
+                    digest = hashlib.md5(usedforsecurity=False)
             elif line:
                 if name is None or not re.fullmatch("[ACGTRYSWKMBDHVNacgtryswkmbdhvn]+", line):
                     raise ValueError("Invalid genomic FASTA")
                 lengths[name] += len(line)
+                if digest is not None:
+                    digest.update(line.upper().encode("ascii"))
+    if digest is not None:
+        hashes[name] = digest.hexdigest()
     if not lengths or any(length == 0 for length in lengths.values()):
         raise ValueError("Empty FASTA sequence")
-    return lengths
+    return lengths, hashes
+
+
+def verify_sam_dictionary(data, lengths, sequence_hashes):
+    found = set()
+    for line in data.decode("utf-8").splitlines():
+        fields = line.split("\t")
+        if fields[0] != "@SQ":
+            continue
+        tags = {}
+        for field in fields[1:]:
+            key, separator, value = field.partition(":")
+            if not separator or key in tags:
+                raise ValueError("Invalid SAM sequence dictionary record")
+            tags[key] = value
+        name = tags.get("SN")
+        size = tags.get("LN", "")
+        m5 = tags.get("M5", "").lower()
+        if name not in lengths or name in found:
+            raise ValueError(f"Unknown or repeated contig in sequence dictionary: {name}")
+        if not (size.isascii() and size.isdecimal() and int(size) == lengths[name]):
+            raise ValueError(f"Sequence dictionary length differs from FASTA for {name}")
+        if m5 != sequence_hashes[name]:
+            raise ValueError(f"Sequence dictionary M5 differs from FASTA for {name}")
+        found.add(name)
+    if found != lengths.keys():
+        raise ValueError("Sequence dictionary is missing FASTA contigs")
 
 
 def genes_from_gtf(path, lengths, output):
@@ -98,7 +134,7 @@ def portable_directory(lock, resolved_path):
     return source
 
 
-def prepare(lock, entry_key, output, portable=False):
+def prepare(lock, entry_key, output, portable=False, sequence_dictionary=None):
     data = json.loads(lock.read_text(encoding="utf-8"))
     if data.get("schema_version") != 1:
         raise ValueError("Unsupported kira-bm lock schema")
@@ -125,7 +161,12 @@ def prepare(lock, entry_key, output, portable=False):
             shutil.copyfile(source / name, dest)
         if directory_digest(source, snapshots) != entry["digest"]:
             raise ValueError("Ensembl bundle SHA-256 differs from the kira-bm lock")
-        lengths = fasta_lengths(snapshots["genome.fa.gz"])
+        lengths, sequence_hashes = scan_fasta(
+            snapshots["genome.fa.gz"], hash_sequences=sequence_dictionary is not None
+        )
+        if sequence_dictionary is not None:
+            dictionary_bytes = sequence_dictionary.read_bytes()
+            verify_sam_dictionary(dictionary_bytes, lengths, sequence_hashes)
         count = genes_from_gtf(snapshots["annotation.gtf.gz"], lengths, stage / "genes.bed")
         (stage / "genome.sizes").write_text("".join(
             f"{name}\t{lengths[name]}\n" for name in sorted(lengths)
@@ -140,6 +181,8 @@ def prepare(lock, entry_key, output, portable=False):
             "contig_count": len(lengths),
             "files_sha256": {item.name: sha256(item) for item in stage.iterdir()},
         }
+        if sequence_dictionary is not None:
+            manifest["sam_dictionary_sha256"] = hashlib.sha256(dictionary_bytes).hexdigest()
         (stage / "reference_lock.json").write_text(
             json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8"
         )
@@ -165,8 +208,11 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--portable-bundle", action="store_true",
                         help="Read payload files from a kira-bm bundle export's artifacts directory")
+    parser.add_argument("--sequence-dictionary", type=Path, metavar="DICT",
+                        help="Require matching SAM sequence names, lengths and M5 digests")
     args = parser.parse_args()
     try:
-        prepare(args.lock, args.entry, args.output, portable=args.portable_bundle)
+        prepare(args.lock, args.entry, args.output, portable=args.portable_bundle,
+                sequence_dictionary=args.sequence_dictionary)
     except (OSError, ValueError, KeyError) as exc:
         parser.exit(1, f"{parser.prog}: {exc}\n")

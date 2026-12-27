@@ -70,3 +70,25 @@ rejected before publishing any output.
 ~~~sh
 python3 -B scripts/check_portable_reference.py --kira-bm "$(command -v kira-bm)"
 ~~~
+
+## Verify an upstream SAM sequence dictionary
+
+Use `--sequence-dictionary reference.dict` to compare the locked FASTA
+against the SAM dictionary used by the aligner. The preparer requires
+a complete match of names, lengths, and M5 sequence digests. A name and
+length match alone can miss a substitution. The order of complete
+dictionary records can differ from the FASTA order.
+The manifest records a SHA-256 digest of the dictionary bytes.
+
+Generate the dictionary from the actual alignment reference, with
+`kira-bam dict alignment-reference.fa -o reference.dict`.
+M5 follows the SAM specification and hashes the uppercase contig
+sequence. The kira-bm lock still protects the original artifact bytes.
+
+The regression reads authentic output from the pinned kira-bam 0.6.0
+dictionary command. It checks correct inputs, reordered records, swapped
+digests with unchanged names and lengths, and missing contigs.
+
+~~~sh
+python3 -B scripts/check_reference_dictionary.py --kira-bam "$(command -v kira-bam)"
+~~~
