@@ -2,7 +2,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use flate2::{Compression, write::GzEncoder};
 use kira_atac::{
     Error, Hardware, Result,
-    alignment::{AlignmentOptions, read_alignments_with_report},
+    alignment::{self, AlignmentOptions},
     annotation,
     barcode::{BarcodeWhitelist, Correction},
     cache::{Cache, CacheMetadata, FragmentRef},
@@ -123,6 +123,8 @@ enum Command {
     },
     /// Convert paired alignments into coordinate-collapsed fragments.
     Fragments {
+        #[command(flatten)]
+        policy: alignment::AlignmentPolicy,
         #[command(flatten)]
         files: Files,
         #[arg(long, default_value = "CB")]
@@ -1182,6 +1184,7 @@ fn run(command: Command) -> Result<()> {
             })?;
         }
         Command::Fragments {
+            policy,
             files,
             barcode_tag,
             bulk_barcode,
@@ -1204,8 +1207,21 @@ fn run(command: Command) -> Result<()> {
                 max_length,
                 max_pending_pairs,
             };
-            let (fragments, report) = read_alignments_with_report(&files.input, &options)?;
-            write_fragments(&files.output, fragments)?;
+            if let Some(path) = &policy.report
+                && (path == &files.output || path.exists())
+            {
+                return Err(invalid(
+                    "alignment report must use a separate new output path",
+                ));
+            }
+            let mut report = alignment::AlignmentReport::default();
+            output(&files.output, |writer| {
+                report = alignment::write_alignments(&files.input, &options, &policy, writer)?;
+                Ok(())
+            })?;
+            if let Some(path) = &policy.report {
+                output(path, |writer| report.write_tsv(writer))?;
+            }
             eprintln!(
                 "coordinate state: {}. Accepted pairs: {}. Unique fragments: {}. Unmatched records: {}.",
                 options.coordinate_state(),

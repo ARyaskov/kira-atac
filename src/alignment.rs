@@ -1,10 +1,13 @@
 //! Paired-end fragment conversion from aligned sequencing records.
 
 use std::{
+    cmp::Ordering,
     collections::HashMap,
+    io::{Seek, Write},
     path::{Path, PathBuf},
 };
 
+use clap::{Args, ValueEnum};
 use kira_bam::{BamReader, io::Record};
 use noodles_sam::{
     Header,
@@ -13,8 +16,8 @@ use noodles_sam::{
 };
 
 use crate::{
-    Error, Hardware, Result,
-    fragment::{CoordinateState, Fragment, sort, valid_identifier},
+    Error, Hardware, Result, external_sort,
+    fragment::{CoordinateState, Fragment, FragmentReader, buffered_input, valid_identifier},
 };
 
 /// Options for a single paired-end sequencing library.
@@ -66,8 +69,63 @@ impl AlignmentOptions {
     }
 }
 
+/// How the mate barcode tags determine the fragment barcode.
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+pub enum MateBarcodes {
+    /// Accept one tag and require agreement when both mates have a tag.
+    #[default]
+    OneOrBoth,
+    /// Require both mates to carry the same tag.
+    Both,
+}
+
+/// Endpoint policy for terminal soft clipping.
+#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+pub enum Clipping {
+    /// Use the first and last aligned positions, excluding all clipping.
+    #[default]
+    Aligned,
+    /// Extend the forward and reverse 5-prime endpoints by terminal soft clipping.
+    Soft,
+}
+
+const SORT_MEMORY: usize = 64 * 1024 * 1024;
+
+/// Pairing and external fragment sort policies.
+#[derive(Args, Clone, Debug)]
+pub struct AlignmentPolicy {
+    /// Input is sorted lexicographically by QNAME, as with samtools sort -N.
+    #[arg(long)]
+    pub name_sorted: bool,
+    /// Barcode tag requirement, ignored with an explicit bulk barcode.
+    #[arg(long, value_enum, default_value = "one-or-both")]
+    pub mate_barcodes: MateBarcodes,
+    /// Fragment endpoint policy before Tn5 adjustment.
+    #[arg(long, value_enum, default_value = "aligned")]
+    pub clipping: Clipping,
+    /// Approximate byte budget for each external fragment sorting run.
+    #[arg(long, default_value_t = SORT_MEMORY)]
+    pub alignment_sort_memory: usize,
+    /// Optional TSV containing alignment and fragment counts.
+    #[arg(long = "alignment-report")]
+    pub report: Option<PathBuf>,
+}
+
+impl Default for AlignmentPolicy {
+    fn default() -> Self {
+        Self {
+            name_sorted: false,
+            mate_barcodes: MateBarcodes::OneOrBoth,
+            clipping: Clipping::Aligned,
+            alignment_sort_memory: SORT_MEMORY,
+            report: None,
+        }
+    }
+}
+
 /// Record filtering and pair resolution statistics.
-/// A candidate mate of a filtered record contributes to `unmatched_records` if unresolved.
+/// Record filters are counted before mates are resolved. Flagged duplicate
+/// pairs may also contribute to accepted pairs unless explicitly excluded.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AlignmentReport {
     pub records: u64,
@@ -77,12 +135,57 @@ pub struct AlignmentReport {
     pub low_or_unavailable_mapq_records: u64,
     pub chimeric_records: u64,
     pub inconsistent_pairs: u64,
+    pub pairs_with_filtered_mates: u64,
+    pub clipping_filtered_pairs: u64,
     pub missing_or_conflicting_barcodes: u64,
+    pub missing_barcode_pairs: u64,
+    pub conflicting_barcode_pairs: u64,
     pub duplicate_flagged_pairs: u64,
+    pub duplicate_excluded_pairs: u64,
     pub length_filtered_pairs: u64,
     pub unmatched_records: u64,
     pub accepted_pairs: u64,
     pub unique_fragments: u64,
+}
+
+impl AlignmentReport {
+    /// Write named counters in a machine-readable TSV.
+    pub fn write_tsv(&self, mut writer: impl Write) -> Result<()> {
+        writeln!(writer, "metric\tcount")?;
+        for (name, count) in [
+            ("records", self.records),
+            ("non_primary_records", self.non_primary_records),
+            (
+                "unpaired_or_unmapped_records",
+                self.unpaired_or_unmapped_records,
+            ),
+            ("qc_failed_records", self.qc_failed_records),
+            (
+                "low_or_unavailable_mapq_records",
+                self.low_or_unavailable_mapq_records,
+            ),
+            ("chimeric_records", self.chimeric_records),
+            ("inconsistent_pairs", self.inconsistent_pairs),
+            ("pairs_with_filtered_mates", self.pairs_with_filtered_mates),
+            ("clipping_filtered_pairs", self.clipping_filtered_pairs),
+            (
+                "missing_or_conflicting_barcodes",
+                self.missing_or_conflicting_barcodes,
+            ),
+            ("missing_barcode_pairs", self.missing_barcode_pairs),
+            ("conflicting_barcode_pairs", self.conflicting_barcode_pairs),
+            ("duplicate_flagged_pairs", self.duplicate_flagged_pairs),
+            ("duplicate_excluded_pairs", self.duplicate_excluded_pairs),
+            ("length_filtered_pairs", self.length_filtered_pairs),
+            ("unmatched_records", self.unmatched_records),
+            ("accepted_pairs", self.accepted_pairs),
+            ("unique_fragments", self.unique_fragments),
+        ] {
+            writeln!(writer, "{name}\t{count}")?;
+        }
+        writer.flush()?;
+        Ok(())
+    }
 }
 
 /// Convert records, returning one row per observed barcode and fragment coordinate pair.
@@ -100,6 +203,25 @@ pub fn read_alignments_with_report(
     path: &Path,
     options: &AlignmentOptions,
 ) -> Result<(Vec<Fragment>, AlignmentReport)> {
+    // The collecting API stores its completed output before allocating the
+    // returned vector. The streaming API can write the destination directly.
+    let mut file = tempfile::tempfile()?;
+    let report = write_alignments(path, options, &AlignmentPolicy::default(), &mut file)?;
+    file.rewind()?;
+    let fragments = FragmentReader::new(buffered_input(file)?)?.collect::<Result<_>>()?;
+    Ok((fragments, report))
+}
+
+/// Write coordinate-sorted fragments with bounded runs and exact duplicate support.
+///
+/// The mate limit applies to the input order. A failure while writing the sorted
+/// output can leave a partial result in the supplied writer.
+pub fn write_alignments(
+    path: &Path,
+    options: &AlignmentOptions,
+    policy: &AlignmentPolicy,
+    writer: impl Write,
+) -> Result<AlignmentReport> {
     Hardware::detect()?;
     let barcode_tag = parse_tag(&options.barcode_tag)?;
     if options.max_pending_pairs == 0
@@ -141,61 +263,87 @@ pub fn read_alignments_with_report(
     let mut report = AlignmentReport::default();
     let mut record = Record::default();
     let mut pending = HashMap::new();
-    let mut counts = HashMap::<(usize, u64, u64, String), u64>::new();
-    while reader.read_record_buf(&mut record).map_err(|error| {
-        invalid(format!(
-            "decode alignment record {}: {error:#}",
-            report.records + 1
-        ))
-    })? {
-        report.records += 1;
-        let Some((key, mate)) = candidate(
-            &record,
-            barcode_tag,
-            options,
-            &contigs,
-            &groups,
-            &mut report,
-        )?
-        else {
-            continue;
-        };
-        if let Some(other) = pending.remove(&key) {
-            if let Some((contig, start, end, barcode)) =
-                resolve_pair(mate, other, options, &mut report)
-            {
-                let support = counts.entry((contig, start, end, barcode)).or_default();
-                *support = support
-                    .checked_add(1)
-                    .ok_or_else(|| invalid("read support overflow"))?;
-                report.accepted_pairs += 1;
+    let mut previous_name = Vec::new();
+    let mut next_pair = || -> Result<Option<Fragment>> {
+        while reader.read_record_buf(&mut record).map_err(|error| {
+            invalid(format!(
+                "decode alignment record {}: {error:#}",
+                report.records + 1
+            ))
+        })? {
+            report.records += 1;
+            if policy.name_sorted {
+                let name = record.name().map_or(b"*".as_slice(), |name| name.as_ref());
+                match name.cmp(&previous_name) {
+                    Ordering::Less => {
+                        return Err(invalid("input is not lexicographically sorted by QNAME"));
+                    }
+                    Ordering::Greater => {
+                        report.unmatched_records += unmatched(&mut pending);
+                        previous_name.clear();
+                        previous_name.extend_from_slice(name);
+                    }
+                    Ordering::Equal => {}
+                }
             }
-        } else {
-            if pending.len() == options.max_pending_pairs {
-                return Err(invalid(format!(
-                    "pairing exceeds the limit of {} outstanding templates; group the input by read name or raise the limit",
-                    options.max_pending_pairs
-                )));
+            let Some((key, current)) = candidate(
+                &record,
+                barcode_tag,
+                options,
+                &contigs,
+                &groups,
+                &mut report,
+            )?
+            else {
+                continue;
+            };
+            if let Some(other) = pending.remove(&key) {
+                match (current, other) {
+                    (Primary::Eligible(a), Primary::Eligible(b)) => {
+                        if let Some((contig, start, end, barcode)) =
+                            resolve_pair(a, b, options, policy, &contigs, &mut report)
+                        {
+                            report.accepted_pairs += 1;
+                            return Ok(Some(Fragment {
+                                contig: contigs[contig].0.clone(),
+                                start,
+                                end,
+                                barcode,
+                                support: 1,
+                                strand: None,
+                            }));
+                        }
+                    }
+                    _ => report.pairs_with_filtered_mates += 1,
+                }
+            } else {
+                if pending.len() == options.max_pending_pairs {
+                    return Err(invalid(format!(
+                        "pairing exceeds the limit of {} outstanding templates; sort the input by read name or raise the limit",
+                        options.max_pending_pairs
+                    )));
+                }
+                pending.insert(key, current);
             }
-            pending.insert(key, mate);
         }
-    }
+        report.unmatched_records += unmatched(&mut pending);
+        Ok(None)
+    };
+    report.unique_fragments = external_sort::write_sorted_counted(
+        std::iter::from_fn(|| next_pair().transpose()),
+        writer,
+        policy.alignment_sort_memory,
+        None,
+        true,
+    )?;
+    Ok(report)
+}
 
-    report.unmatched_records = pending.len() as u64;
-    report.unique_fragments = counts.len() as u64;
-    let mut fragments: Vec<_> = counts
-        .into_iter()
-        .map(|((contig, start, end, barcode), support)| Fragment {
-            contig: contigs[contig].0.clone(),
-            start,
-            end,
-            barcode,
-            support,
-            strand: None,
-        })
-        .collect();
-    sort(&mut fragments);
-    Ok((fragments, report))
+fn unmatched(pending: &mut HashMap<TemplateKey, Primary>) -> u64 {
+    pending
+        .drain()
+        .filter(|(_, entry)| matches!(entry, Primary::Eligible(_)))
+        .count() as u64
 }
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -254,11 +402,35 @@ fn read_groups(header: &Header) -> Result<HashMap<Vec<u8>, usize>> {
 
 type TemplateKey = (usize, Vec<u8>);
 
+enum Primary {
+    Eligible(Mate),
+    Filtered,
+}
+
+fn template_key(record: &Record, groups: &HashMap<Vec<u8>, usize>) -> Result<TemplateKey> {
+    let name = record
+        .name()
+        .ok_or_else(|| invalid("mapped paired alignment has no QNAME"))?;
+    let group = match string_tag(record, Tag::READ_GROUP)? {
+        Some(id) => *groups
+            .get(id)
+            .ok_or_else(|| invalid("alignment RG tag is missing from the header"))?,
+        None if groups.len() <= 1 => 0,
+        None => {
+            return Err(invalid(
+                "alignment RG tag is required when multiple read groups are declared",
+            ));
+        }
+    };
+    Ok((group, name.to_vec()))
+}
+
 struct Mate {
     contig: usize,
     start: u64,
     end: u64,
     mate_start: u64,
+    soft_five_prime: u64,
     first: bool,
     reverse: bool,
     mate_reverse: bool,
@@ -273,7 +445,7 @@ fn candidate(
     contigs: &[(String, u64)],
     groups: &HashMap<Vec<u8>, usize>,
     report: &mut AlignmentReport,
-) -> Result<Option<(TemplateKey, Mate)>> {
+) -> Result<Option<(TemplateKey, Primary)>> {
     let flags = record.flags();
     if flags.is_secondary() || flags.is_supplementary() {
         report.non_primary_records += 1;
@@ -283,16 +455,26 @@ fn candidate(
         report.unpaired_or_unmapped_records += 1;
         return Ok(None);
     }
+    // A primary record that failed QC can still resolve the template's
+    // identity. Keep a small marker if it arrived before the passing mate.
+    let filtered = || {
+        if flags.is_first_segment() == flags.is_last_segment() {
+            return Ok(None);
+        }
+        Ok(template_key(record, groups)
+            .ok()
+            .map(|key| (key, Primary::Filtered)))
+    };
     if flags.is_qc_fail() {
         report.qc_failed_records += 1;
-        return Ok(None);
+        return filtered();
     }
     if !record
         .mapping_quality()
         .is_some_and(|quality| u8::from(quality) >= options.min_mapq)
     {
         report.low_or_unavailable_mapq_records += 1;
-        return Ok(None);
+        return filtered();
     }
 
     let contig = record
@@ -302,7 +484,7 @@ fn candidate(
         || record.data().get(&Tag::new(b'S', b'A')).is_some()
     {
         report.chimeric_records += 1;
-        return Ok(None);
+        return filtered();
     }
     let (_, contig_length) = contigs
         .get(contig)
@@ -345,20 +527,6 @@ fn candidate(
         ));
     }
 
-    let name = record
-        .name()
-        .ok_or_else(|| invalid("mapped paired alignment has no QNAME"))?;
-    let group = match string_tag(record, Tag::READ_GROUP)? {
-        Some(id) => *groups
-            .get(id)
-            .ok_or_else(|| invalid("alignment RG tag is missing from the header"))?,
-        None if groups.len() <= 1 => 0,
-        None => {
-            return Err(invalid(
-                "alignment RG tag is required when multiple read groups are declared",
-            ));
-        }
-    };
     let barcode = if let Some(value) = &options.bulk_barcode {
         Some(value.clone())
     } else {
@@ -376,21 +544,38 @@ fn candidate(
             "paired alignment must identify exactly one of first and last segment",
         ));
     }
-    let key = (group, name.to_vec());
+    let ops = record.cigar().as_ref();
+    let soft_five_prime = if flags.is_reverse_complemented() {
+        terminal_soft_clip(ops.iter().rev())
+    } else {
+        terminal_soft_clip(ops.iter())
+    };
     Ok(Some((
-        key,
-        Mate {
+        template_key(record, groups)?,
+        Primary::Eligible(Mate {
             contig,
             start,
             end,
             mate_start,
+            soft_five_prime,
             first: flags.is_first_segment(),
             reverse: flags.is_reverse_complemented(),
             mate_reverse: flags.is_mate_reverse_complemented(),
             duplicate: flags.is_duplicate(),
             barcode,
-        },
+        }),
     )))
+}
+
+fn terminal_soft_clip<'a>(
+    ops: impl Iterator<Item = &'a noodles_sam::alignment::record::cigar::Op>,
+) -> u64 {
+    use noodles_sam::alignment::record::cigar::op::Kind;
+
+    ops.take_while(|op| matches!(op.kind(), Kind::SoftClip | Kind::HardClip))
+        .filter(|op| op.kind() == Kind::SoftClip)
+        .map(|op| op.len() as u64)
+        .sum()
 }
 
 fn zero_based(position: Option<usize>) -> Result<u64> {
@@ -404,6 +589,8 @@ fn resolve_pair(
     a: Mate,
     b: Mate,
     options: &AlignmentOptions,
+    policy: &AlignmentPolicy,
+    contigs: &[(String, u64)],
     report: &mut AlignmentReport,
 ) -> Option<(usize, u64, u64, String)> {
     let (forward, reverse) = if a.reverse { (b, a) } else { (a, b) };
@@ -425,8 +612,18 @@ fn resolve_pair(
 
     let barcode = match (forward.barcode, reverse.barcode) {
         (Some(left), Some(right)) if left == right => left,
-        (Some(one), None) | (None, Some(one)) => one,
+        (Some(_), Some(_)) => {
+            report.conflicting_barcode_pairs += 1;
+            report.missing_or_conflicting_barcodes += 1;
+            return None;
+        }
+        (Some(one), None) | (None, Some(one))
+            if matches!(policy.mate_barcodes, MateBarcodes::OneOrBoth) =>
+        {
+            one
+        }
         _ => {
+            report.missing_barcode_pairs += 1;
             report.missing_or_conflicting_barcodes += 1;
             return None;
         }
@@ -434,10 +631,22 @@ fn resolve_pair(
     if forward.duplicate || reverse.duplicate {
         report.duplicate_flagged_pairs += 1;
         if options.exclude_marked_duplicates {
+            report.duplicate_excluded_pairs += 1;
             return None;
         }
     }
     let (mut start, mut end) = (forward.start, reverse.end);
+    if matches!(policy.clipping, Clipping::Soft) {
+        let endpoints = start.checked_sub(forward.soft_five_prime).zip(
+            end.checked_add(reverse.soft_five_prime)
+                .filter(|&end| end <= contigs[forward.contig].1),
+        );
+        let Some((left, right)) = endpoints else {
+            report.clipping_filtered_pairs += 1;
+            return None;
+        };
+        (start, end) = (left, right);
+    }
     if options.tn5_shift {
         // The raw end is exclusive. Shifting it preserves the half-open BED convention.
         if end - start <= 9 {
@@ -535,7 +744,8 @@ mod tests {
                     low_or_unavailable_mapq_records: 1,
                     missing_or_conflicting_barcodes: 1,
                     duplicate_flagged_pairs: 1,
-                    unmatched_records: 1,
+                    pairs_with_filtered_mates: 1,
+                    conflicting_barcode_pairs: 1,
                     accepted_pairs: 3,
                     unique_fragments: 2,
                     ..AlignmentReport::default()

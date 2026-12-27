@@ -1,0 +1,212 @@
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Output},
+};
+
+const HEADER: &str = "@HD\tVN:1.6\tSO:queryname\n@SQ\tSN:chr1\tLN:100\n";
+const A1: &str = "a\t99\tchr1\t11\t60\t2S8M\t=\t31\t32\tAACCGGTATA\tIIIIIIIIII\tCB:Z:BX-1\n";
+const A2: &str =
+    "a\t147\tchr1\t31\t60\t7M2D3M2S\t=\t11\t-32\tTTAATTCGCGTA\tIIIIIIIIIIII\tCB:Z:BX-1\n";
+
+fn convert(root: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_kira-atac"))
+        .current_dir(root)
+        .args(["fragments"])
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn success(output: Output) {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn name_sorted_conversion_spills_duplicate_support_and_checks_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut grouped = HEADER.to_owned();
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for i in 0..40 {
+        let name = format!("r{i:02}");
+        let a = A1.replacen("a\t", &format!("{name}\t"), 1);
+        let b = A2.replacen("a\t", &format!("{name}\t"), 1);
+        grouped.push_str(&a);
+        grouped.push_str(&b);
+        left.push(a);
+        right.push(b);
+    }
+    // A truly unmatched eligible record lies in an already completed group.
+    let single = A1.replacen("a\t", "q\t", 1);
+    grouped.insert_str(HEADER.len(), &single);
+    fs::write(root.join("grouped.sam"), grouped).unwrap();
+    fs::write(
+        root.join("coordinate.sam"),
+        format!("{HEADER}{single}{}{}", left.concat(), right.concat()),
+    )
+    .unwrap();
+
+    success(convert(
+        root,
+        &[
+            "--input",
+            "grouped.sam",
+            "--output",
+            "grouped.tsv",
+            "--alignment-report",
+            "counts.tsv",
+            "--name-sorted",
+            "--max-pending-pairs",
+            "1",
+            "--alignment-sort-memory",
+            "1",
+            "--clipping",
+            "soft",
+            "--tn5-shift",
+        ],
+    ));
+    success(convert(
+        root,
+        &[
+            "--input",
+            "coordinate.sam",
+            "--output",
+            "coordinate.tsv",
+            "--clipping",
+            "soft",
+            "--tn5-shift",
+        ],
+    ));
+    // POS11 minus 1 minus 2 soft bases, then +4. Reverse end is
+    // 30 + 7 + 2D + 3 + 2 soft bases, then -5.
+    assert_eq!(
+        fs::read_to_string(root.join("grouped.tsv")).unwrap(),
+        "chr1\t12\t39\tBX-1\t40\n"
+    );
+    assert_eq!(
+        fs::read(root.join("grouped.tsv")).unwrap(),
+        fs::read(root.join("coordinate.tsv")).unwrap()
+    );
+    let report = fs::read_to_string(root.join("counts.tsv")).unwrap();
+    for counter in [
+        "unmatched_records\t1\n",
+        "accepted_pairs\t40\n",
+        "unique_fragments\t1\n",
+    ] {
+        assert!(report.contains(counter), "{report}");
+    }
+    let failed = convert(
+        root,
+        &[
+            "--input",
+            "coordinate.sam",
+            "--output",
+            "bad.tsv",
+            "--name-sorted",
+        ],
+    );
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("lexicographically sorted"));
+    assert!(!root.join("bad.tsv").exists());
+}
+
+#[test]
+fn filtered_mates_clear_pending_and_strict_barcodes_are_explicit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let b1 = A1.replacen("a\t", "b\t", 1).replacen("\t60\t", "\t29\t", 1);
+    let b2 = A2.replacen("a\t", "b\t", 1);
+    let c1 = A1.replacen("a\t", "c\t", 1).replace("\tCB:Z:BX-1", "");
+    let c2 = A2.replacen("a\t", "c\t", 1);
+    let a2_low = A2.replacen("\t60\t", "\t29\t", 1);
+    fs::write(
+        root.join("reads.sam"),
+        format!("{HEADER}{A1}{a2_low}{b1}{b2}{c1}{c2}"),
+    )
+    .unwrap();
+
+    success(convert(
+        root,
+        &[
+            "--input",
+            "reads.sam",
+            "--output",
+            "legacy.tsv",
+            "--max-pending-pairs",
+            "1",
+        ],
+    ));
+    assert_eq!(
+        fs::read_to_string(root.join("legacy.tsv")).unwrap(),
+        "chr1\t10\t42\tBX-1\t1\n"
+    );
+
+    success(convert(
+        root,
+        &[
+            "--input",
+            "reads.sam",
+            "--output",
+            "strict.tsv",
+            "--max-pending-pairs",
+            "1",
+            "--mate-barcodes",
+            "both",
+            "--alignment-report",
+            "strict-counts.tsv",
+        ],
+    ));
+    assert!(fs::read(root.join("strict.tsv")).unwrap().is_empty());
+    let report = fs::read_to_string(root.join("strict-counts.tsv")).unwrap();
+    for counter in [
+        "low_or_unavailable_mapq_records\t2\n",
+        "pairs_with_filtered_mates\t2\n",
+        "unmatched_records\t0\n",
+        "missing_barcode_pairs\t1\n",
+        "accepted_pairs\t0\n",
+    ] {
+        assert!(report.contains(counter), "{report}");
+    }
+}
+
+#[test]
+fn soft_projection_rejects_an_endpoint_outside_the_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let left = A1.replacen("\t11\t", "\t2\t", 1);
+    let right = A2.replace("=\t11\t", "=\t2\t");
+    fs::write(root.join("reads.sam"), format!("{HEADER}{left}{right}")).unwrap();
+    success(convert(
+        root,
+        &["--input", "reads.sam", "--output", "aligned.tsv"],
+    ));
+    assert_eq!(
+        fs::read_to_string(root.join("aligned.tsv")).unwrap(),
+        "chr1\t1\t42\tBX-1\t1\n"
+    );
+    success(convert(
+        root,
+        &[
+            "--input",
+            "reads.sam",
+            "--output",
+            "soft.tsv",
+            "--clipping",
+            "soft",
+            "--alignment-report",
+            "soft-counts.tsv",
+        ],
+    ));
+    assert!(fs::read(root.join("soft.tsv")).unwrap().is_empty());
+    assert!(
+        fs::read_to_string(root.join("soft-counts.tsv"))
+            .unwrap()
+            .contains("clipping_filtered_pairs\t1\n")
+    );
+}
