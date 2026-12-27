@@ -69,3 +69,19 @@ panels. The remaining missing p-value came from an all-zero condition.
 The recovery improved observed power modestly. The external methods
 still detected more true effects under this design. This sample of
 cohorts leaves the true false discovery rate uncertain.
+
+## Two-sided moderation on the same sparse seeds
+
+~~~sh
+python3 -B scripts/check_sparse_moderation.py target/debug/kira-atac
+~~~
+
+This regression reuses the sixteen cohorts above. The original QL
+mode detected 58 of 320 effects. Both [moderated QL](MODERATED_QL.md)
+and its [donor guard](DONOR_GUARD_VALIDATION.md) detected 104 of 320
+(32.50%). All three modes made zero false discoveries in these cohorts.
+One null test was unavailable per mode. The check recomputes BH and
+requires at least 100 true discoveries in each moderated run across
+the eight mixed cohorts. This regression threshold tracks a known
+dataset. For a separate experiment with both signs and measurement
+spikes see the [larger panel](MODERATED_POWER.md).
