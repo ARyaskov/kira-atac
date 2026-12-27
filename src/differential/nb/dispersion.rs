@@ -125,17 +125,25 @@ pub(super) fn trend(abundances: &[f64], estimates: &[Option<f64>]) -> Vec<f64> {
     if usable.is_empty() {
         return vec![MIN_DISPERSION; abundances.len()];
     }
-    usable.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    usable.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
     let bins = (usable.len() / 24).clamp(1, 10);
     let mut knots = Vec::new();
+    let mut start = 0;
     for bin in 0..bins {
-        let start = bin * usable.len() / bins;
-        let end = (bin + 1) * usable.len() / bins;
+        let mut end = (bin + 1) * usable.len() / bins;
+        if end <= start {
+            continue;
+        }
+        // Never assign equal abundance values to different trend knots.
+        while end < usable.len() && usable[end - 1].0 == usable[end].0 {
+            end += 1;
+        }
         let group = &usable[start..end];
         let mean = group[group.len() / 2].0;
         let mut values: Vec<_> = group.iter().map(|(_, estimate)| *estimate).collect();
         let value = median(&mut values);
         knots.push((mean, value));
+        start = end;
     }
     abundances
         .iter()
@@ -158,6 +166,19 @@ pub(super) fn trend(abundances: &[f64], estimates: &[Option<f64>]) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tied_abundance_uses_one_pooled_knot_regardless_of_row_order() {
+        let mut estimates: Vec<_> = (1..=50).map(|i| Some(f64::from(i))).collect();
+        let first = trend(&[0.0; 50], &estimates);
+        estimates.reverse();
+        assert_eq!(first, trend(&[0.0; 50], &estimates));
+        assert!(
+            first
+                .iter()
+                .all(|&v| (v - (25.0_f64 * 26.0).sqrt()).abs() < 1e-10)
+        );
+    }
 
     #[test]
     fn dispersion_accounts_for_unbalanced_group_leverage() {
