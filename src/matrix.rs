@@ -1,7 +1,7 @@
 //! Exact sparse accessibility counts with a feature-by-cell biological orientation.
 
 mod blocked;
-pub use blocked::{Blocks, from_cache};
+pub use blocked::{Blocks, from_cache, tiles_from_cache};
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{BufRead, BufWriter, Write};
@@ -221,28 +221,8 @@ impl AccessibilityMatrix {
     }
 
     /// Write a one-based Matrix Market integer coordinate matrix.
-    pub fn write_matrix_market(&self, mut writer: impl Write) -> Result<()> {
-        writeln!(writer, "%%MatrixMarket matrix coordinate integer general")?;
-        writeln!(
-            writer,
-            "{} {} {}",
-            self.features.len(),
-            self.barcodes.len(),
-            self.values().len()
-        )?;
-        for (cell, range) in self.view().indptr().windows(2).enumerate() {
-            for entry in range[0] as usize..range[1] as usize {
-                writeln!(
-                    writer,
-                    "{} {} {}",
-                    u64::from(self.view().indices()[entry]) + 1,
-                    cell + 1,
-                    self.values()[entry]
-                )?;
-            }
-        }
-        writer.flush()?;
-        Ok(())
+    pub fn write_matrix_market(&self, writer: impl Write) -> Result<()> {
+        write_counts(self.view(), writer)
     }
 
     /// Write a new MEX directory with peak coordinates and an explicit Peaks
@@ -290,8 +270,32 @@ pub(crate) fn validate_labels(features: &[Feature], barcodes: &[String]) -> Resu
     Ok(())
 }
 
+fn write_counts(data: SparseView<'_, u64>, mut writer: impl Write) -> Result<()> {
+    writeln!(writer, "%%MatrixMarket matrix coordinate integer general")?;
+    writeln!(
+        writer,
+        "{} {} {}",
+        data.shape().rows,
+        data.shape().cols,
+        data.data().len()
+    )?;
+    for (cell, range) in data.indptr().windows(2).enumerate() {
+        for entry in range[0] as usize..range[1] as usize {
+            writeln!(
+                writer,
+                "{} {} {}",
+                u64::from(data.indices()[entry]) + 1,
+                cell + 1,
+                data.data()[entry]
+            )?;
+        }
+    }
+    writer.flush()?;
+    Ok(())
+}
+
 pub(crate) fn write_mex_bundle(
-    features: &[Feature],
+    features: impl IntoIterator<Item = impl std::borrow::Borrow<Feature>>,
     barcodes: &[String],
     dir: &Path,
     write_matrix: impl FnOnce(&mut dyn Write) -> Result<()>,
@@ -329,7 +333,8 @@ pub(crate) fn write_mex_bundle(
 
     let mut feature_file = gzip("features.tsv.gz")?;
     let mut peaks = BufWriter::new(File::create(staged.path().join("peaks.bed"))?);
-    for feature in features {
+    for item in features {
+        let feature: &Feature = std::borrow::Borrow::borrow(&item);
         writeln!(feature_file, "{0}\t{0}\tPeaks", feature.id)?;
         writeln!(
             peaks,

@@ -1778,7 +1778,20 @@ fn run(command: Command) -> Result<()> {
                     matrix::from_cache(&cache, &features, &options, None, blocks)?
                 }
                 (MatrixType::Tiles, None, Some(sizes), Some(width)) => {
-                    matrix::build_tiles_from(cache.fragments(), sizes, width, &options)?
+                    let tiles = matrix::tiles_from_cache(
+                        &cache,
+                        sizes,
+                        width,
+                        &options,
+                        blocks,
+                        deduplication,
+                    )?;
+                    return match format {
+                        MatrixFormat::Mex => tiles.write_mex(&out),
+                        MatrixFormat::MatrixMarket => {
+                            output(&out, |w| tiles.write_matrix_market(w))
+                        }
+                    };
                 }
                 _ => {
                     return Err(invalid(

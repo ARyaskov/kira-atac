@@ -148,10 +148,14 @@ impl Provenance {
     }
 }
 
-fn axes(features: &[Feature], columns: &[String]) -> (String, String) {
+fn axes(
+    features: impl IntoIterator<Item = impl std::borrow::Borrow<Feature>>,
+    columns: &[String],
+) -> (String, String) {
     let mut rows = Sha256::new();
     let mut cols = Sha256::new();
-    for f in features {
+    for item in features {
+        let f: &Feature = std::borrow::Borrow::borrow(&item);
         rows.update(f.id.as_bytes());
         rows.update([0]);
         rows.update(f.contig.as_bytes());
@@ -188,7 +192,7 @@ fn parameters(dir: &Path) -> Result<Option<String>> {
 
 pub(crate) fn write(
     dir: &Path,
-    features: &[Feature],
+    features: impl IntoIterator<Item = impl std::borrow::Borrow<Feature>>,
     columns: &[String],
     state: &str,
     provenance: Option<&Provenance>,

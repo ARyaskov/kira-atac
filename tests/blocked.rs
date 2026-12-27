@@ -34,6 +34,25 @@ fn numeric_cell_blocks_match_the_interval_oracle_for_all_units() -> Result<()> {
                 coordinates,
                 weight_by_support,
             };
+            let sizes = vec![("c".into(), 11)];
+            let reference = matrix::build_tiles(&rows, &sizes, 4, &options)?;
+            let compact = matrix::tiles_from_cache(
+                &cache,
+                &sizes,
+                4,
+                &options,
+                Blocks {
+                    block_cells: 2,
+                    threads: 2,
+                },
+                Default::default(),
+            )?;
+            let dir = tempfile::tempdir()?;
+            compact.write_mex(&dir.path().join("tiles"))?;
+            assert_eq!(
+                kira_atac::normalization::read_mex(&dir.path().join("tiles"))?,
+                reference
+            );
             let oracle = matrix::build(&rows, &features, &options)?;
             for blocks in [
                 Blocks::default(),

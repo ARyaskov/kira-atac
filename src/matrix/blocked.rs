@@ -160,3 +160,115 @@ pub fn from_cache(
         provenance: Some(crate::provenance::Provenance::new(options)),
     })
 }
+
+/// Compact tile axis. Only the current exported label needs string storage.
+pub struct TileMatrix<'a> {
+    sizes: &'a [(String, u64)],
+    width: u64,
+    counts: Csc<u64>,
+    barcodes: Vec<String>,
+    provenance: crate::provenance::Provenance,
+}
+
+impl TileMatrix<'_> {
+    fn features(&self) -> impl Iterator<Item = Feature> + '_ {
+        self.sizes.iter().flat_map(move |(contig, n)| {
+            (0..n.div_ceil(self.width)).map(move |i| {
+                let start = i * self.width;
+                let end = start.saturating_add(self.width).min(*n);
+                Feature {
+                    id: format!("{contig}:{start}-{end}"),
+                    contig: contig.clone(),
+                    start,
+                    end,
+                }
+            })
+        })
+    }
+    pub fn write_matrix_market(&self, writer: impl Write) -> Result<()> {
+        write_counts(self.counts.view(), writer)
+    }
+    pub fn write_mex(&self, dir: &Path) -> Result<()> {
+        write_mex_bundle(
+            self.features(),
+            &self.barcodes,
+            dir,
+            |writer| self.write_matrix_market(writer),
+            |path| {
+                crate::provenance::write(
+                    path,
+                    self.features(),
+                    &self.barcodes,
+                    "raw_counts",
+                    Some(&self.provenance),
+                )
+            },
+        )
+    }
+}
+
+pub fn tiles_from_cache<'a>(
+    cache: &Cache,
+    sizes: &'a [(String, u64)],
+    width: u64,
+    options: &MatrixOptions,
+    blocks: Blocks,
+    deduplication: crate::provenance::Deduplication,
+) -> Result<TileMatrix<'a>> {
+    validate_options(options)?;
+    contig_lengths(sizes)?;
+    if width == 0 {
+        return Err(Error::Invalid("tile width must be positive".into()));
+    }
+    let mut offsets = HashMap::new();
+    let mut nrows = 0usize;
+    for (name, n) in sizes {
+        offsets.insert(name.as_str(), (nrows, *n));
+        nrows = nrows
+            .checked_add(usize::try_from(n.div_ceil(width)).map_err(numeric_error)?)
+            .ok_or_else(|| Error::Invalid("tile count overflow".into()))?;
+    }
+    let mut provenance = crate::provenance::Provenance::new(options);
+    provenance.source(cache, Some(sizes))?;
+    provenance.deduplication = deduplication;
+    let (counts, barcodes) = collect(cache, nrows, None, blocks, |column, f| {
+        let &(offset, n) = offsets
+            .get(f.contig)
+            .filter(|(_, n)| *n >= f.end)
+            .ok_or_else(|| Error::Invalid("fragment outside tile dictionary".into()))?;
+        let first = f.start / width;
+        let last = (f.end - 1) / width;
+        let mut hit = |i: u64| {
+            let start = i * width;
+            add(
+                column,
+                options,
+                f,
+                offset + i as usize,
+                start,
+                start.saturating_add(width).min(n),
+            )
+        };
+        match options.counting {
+            CountingStrategy::Insertion | CountingStrategy::PairedInsertion => {
+                hit(first)?;
+                if last != first && options.counting == CountingStrategy::Insertion {
+                    hit(last)?;
+                }
+            }
+            _ => {
+                for i in first..=last {
+                    hit(i)?;
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok(TileMatrix {
+        sizes,
+        width,
+        counts,
+        barcodes,
+        provenance,
+    })
+}
