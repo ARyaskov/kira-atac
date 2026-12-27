@@ -223,3 +223,51 @@ rows produced 5,257 nonzero entries. Counting took 358.20 seconds and
 the complete check took 360.49 seconds. Peak child RSS was 29,409,280
 bytes. This maximum excludes the Python driver and does not sum the
 resident sets of concurrent processes.
+
+## Hard Linux worker limits
+
+For a trusted command and a trusted, locally installed Linux image, run
+`scripts/run_isolated.py` against a local Docker daemon with cgroup v2.
+The image must contain the Linux executable, sh, awk, stat, grep, tar
+and basic shell utilities. Use a non-writable input directory readable
+by uid 65534. The output directory on the host must be new. Example
+with an image containing the executable under /usr/local/bin follows.
+
+~~~sh
+python3 scripts/run_isolated.py --image "$LOCAL_IMAGE" --input "$INPUT_DIR" \
+  --output "$NEW_DIR" --memory-bytes 4294967296 --work-bytes 1073741824 \
+  -- /usr/local/bin/kira-atac call-cells --input /input/fragments.tsv.gz \
+  --sizes /input/sizes.tsv --peaks /input/peaks.bed --peak-count-split \
+  --out /work/result/calls
+~~~
+
+The launcher inspects the local image, rejects declared volumes and runs
+its immutable ID without pulling. The worker has no network, a read-only
+root and input, no shared memory mount and a single private tmpfs for
+working files, temporary data and results. Its cgroup covers descendants.
+The shell verifies memory.max, zero swap allowance, mount flags and the
+tmpfs capacity before executing the command. A cgroup OOM kill prevents
+publication even when the parent command reports success. A child must
+propagate ordinary write errors. The tmpfs capacity bounds allocated
+pages, including open unlinked files. Its pages also count toward memory.
+The memory limit is a cgroup charge limit, not a sum of RSS values.
+
+Write result files below `/work/result`. A bounded tar stream is
+copied to a private host stage. File bytes are capped at the work
+budget. Links, devices, traversal, empty archives, container failures
+and conflicting destinations prevent publication. Metadata, logs,
+the host launcher and Docker daemon remain outside the worker quota.
+Keep inputs and the output parent under trusted local control.
+This is a resource guard for cooperative analysis software.
+
+`python3 -B scripts/check_isolation.py alpine:3.25.1` exercised Docker
+Engine 29.8.2 on Linux with cgroup v2. A child exceeded the shared 8 MiB
+scratch budget after 5 MiB of scratch and 3 MiB of result writes. A
+descendant exceeded a 64 MiB memory budget. The test observed oom_kill
+and no published result, then verified a successful read-only input
+copy, failed command, link rejection and invalid archives. This shell
+fixture tests the launcher independently of the analysis image.
+
+- [Docker memory controls](https://docs.docker.com/engine/containers/resource_constraints/)
+- [Docker tmpfs](https://docs.docker.com/engine/storage/tmpfs/)
+- [Alpine releases](https://alpinelinux.org/releases/)
