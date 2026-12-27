@@ -110,6 +110,9 @@ const SORT_MEMORY: usize = 64 * 1024 * 1024;
 pub struct AlignmentPolicy {
     #[arg(long, value_enum, default_value = "ordered")]
     pub pair_geometry: PairGeometry,
+    /// Also require the SAM proper-pair flag on both eligible mates.
+    #[arg(long)]
+    pub require_proper_pair: bool,
     /// Input is sorted lexicographically by QNAME, as with samtools sort -N.
     #[arg(long)]
     pub name_sorted: bool,
@@ -131,6 +134,7 @@ impl Default for AlignmentPolicy {
     fn default() -> Self {
         Self {
             pair_geometry: Default::default(),
+            require_proper_pair: false,
             name_sorted: false,
             mate_barcodes: MateBarcodes::OneOrBoth,
             clipping: Clipping::Aligned,
@@ -158,6 +162,7 @@ pub struct AlignmentReport {
     pub overlap_filtered_pairs: u64,
     pub outward_filtered_pairs: u64,
     pub inconsistent_pairs: u64,
+    pub proper_pair_flag_filtered_pairs: u64,
     pub pairs_with_filtered_mates: u64,
     pub clipping_filtered_pairs: u64,
     pub missing_or_conflicting_barcodes: u64,
@@ -201,6 +206,10 @@ impl AlignmentReport {
             ("overlap_filtered_pairs", self.overlap_filtered_pairs),
             ("outward_filtered_pairs", self.outward_filtered_pairs),
             ("inconsistent_pairs", self.inconsistent_pairs),
+            (
+                "proper_pair_flag_filtered_pairs",
+                self.proper_pair_flag_filtered_pairs,
+            ),
             ("pairs_with_filtered_mates", self.pairs_with_filtered_mates),
             ("clipping_filtered_pairs", self.clipping_filtered_pairs),
             (
@@ -469,6 +478,7 @@ struct Mate {
     first: bool,
     reverse: bool,
     mate_reverse: bool,
+    proper_pair: bool,
     duplicate: bool,
     barcode: Option<String>,
 }
@@ -596,6 +606,7 @@ fn candidate(
             first: flags.is_first_segment(),
             reverse: flags.is_reverse_complemented(),
             mate_reverse: flags.is_mate_reverse_complemented(),
+            proper_pair: flags.is_properly_segmented(),
             duplicate: flags.is_duplicate(),
             barcode,
         }),
@@ -656,6 +667,10 @@ fn resolve_pair(
     if let Some(counter) = rejection {
         *counter += 1;
         report.inconsistent_pairs += 1;
+        return None;
+    }
+    if policy.require_proper_pair && !(forward.proper_pair && reverse.proper_pair) {
+        report.proper_pair_flag_filtered_pairs += 1;
         return None;
     }
 

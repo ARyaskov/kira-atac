@@ -33,3 +33,16 @@ python3 -B scripts/check_real_atac_alignments.py \
 
 The BAM is available through the [ENCODE file download](https://www.encodeproject.org/files/ENCFF432AKT/@@download/ENCFF432AKT.bam).
 The public object supports byte ranges. The entire BAM exceeds 17 GB.
+
+## Upstream proper-pair filtering
+
+Use `fragments --require-proper-pair` to require the SAM 0x2 flag on both
+mates in addition to the selected ATAC geometry. This switch is compatible
+with aligner and `kira-bam fixmate` output. The flag reflects the upstream
+tool's policy and can differ across libraries or tool versions. Keep
+`--pair-geometry` explicit when making comparisons across them.
+
+The `proper_pair_flag_filtered_pairs` report metric counts pairs with
+eligible aligned geometry and one or more missing proper-pair flags. Geometry
+checks run first, so an outward pair with both flags still increments the
+outward counter. The default geometry-based behavior remains unchanged.

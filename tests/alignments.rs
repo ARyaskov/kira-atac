@@ -307,3 +307,65 @@ fn query_grouped_kira_bam_fixmate_output_preserves_atac_cut_geometry() {
         assert_eq!(rows[0].lines().count(), count, "{geometry}");
     }
 }
+
+#[test]
+fn proper_pair_flags_are_an_optional_filter_after_mate_geometry() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut sam = HEADER.to_owned();
+    for (name, left, right, forward, reverse) in [
+        ("A", 99, 147, 11, 31),
+        ("B", 99, 145, 11, 31),
+        ("C", 97, 145, 11, 31),
+        ("D", 99, 147, 31, 11),
+    ] {
+        sam.push_str(&format!(
+            "{name}\t{left}\tchr1\t{forward}\t60\t10M\t=\t{reverse}\t0\t*\t*\tCB:Z:{name}\n"
+        ));
+        sam.push_str(&format!(
+            "{name}\t{right}\tchr1\t{reverse}\t60\t10M\t=\t{forward}\t0\t*\t*\tCB:Z:{name}\n"
+        ));
+    }
+    fs::write(root.join("pairs.sam"), sam).unwrap();
+    let baseline = &[
+        "--input",
+        "pairs.sam",
+        "--output",
+        "baseline.tsv",
+        "--alignment-report",
+        "baseline.report",
+    ];
+    success(convert(root, baseline));
+    assert_eq!(
+        fs::read_to_string(root.join("baseline.tsv")).unwrap(),
+        "chr1\t10\t40\tA\t1\nchr1\t10\t40\tB\t1\nchr1\t10\t40\tC\t1\n",
+    );
+    assert!(
+        fs::read_to_string(root.join("baseline.report"))
+            .unwrap()
+            .contains("proper_pair_flag_filtered_pairs\t0\n")
+    );
+    for (index, ordering) in [None, Some("--name-sorted")].into_iter().enumerate() {
+        let output = format!("required-{index}.tsv");
+        let report = format!("required-{index}.report");
+        let mut args = vec![
+            "--input",
+            "pairs.sam",
+            "--output",
+            &output,
+            "--require-proper-pair",
+            "--alignment-report",
+            &report,
+        ];
+        args.extend(ordering);
+        success(convert(root, &args));
+        assert_eq!(
+            fs::read_to_string(root.join(output)).unwrap(),
+            "chr1\t10\t40\tA\t1\n",
+        );
+        let report = fs::read_to_string(root.join(report)).unwrap();
+        assert!(report.contains("proper_pair_flag_filtered_pairs\t2\n"));
+        assert!(report.contains("outward_filtered_pairs\t1\n"));
+        assert!(report.contains("accepted_pairs\t1\n"));
+    }
+}
