@@ -107,6 +107,7 @@ fn rejects_an_apparent_treatment_effect_caused_by_min_cells_dropping_different_s
     for (out, minimum) in [("sparse", "2"), ("complete", "1")] {
         success(&[
             "pseudobulk",
+            "--multiplexed",
             "--input",
             path(&root.join("cells")),
             "--metadata",
@@ -218,6 +219,7 @@ fn paired_batch_and_covariate_design_matches_r_mass_reference() {
     fs::write(root.join("samples.tsv"), samples).unwrap();
     success(&[
         "pseudobulk",
+        "--multiplexed",
         "--input",
         path(&root.join("cells")),
         "--metadata",

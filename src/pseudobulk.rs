@@ -117,6 +117,17 @@ pub fn aggregate(
     group_by: &[String],
     min_cells: usize,
 ) -> Result<GroupedCounts> {
+    aggregate_assigned(matrix, metadata, group_by, min_cells, false)
+}
+
+/// Only independently demultiplexed sample assignments may override library labels.
+pub fn aggregate_assigned(
+    matrix: &AccessibilityMatrix,
+    metadata: &Metadata,
+    group_by: &[String],
+    min_cells: usize,
+    multiplexed: bool,
+) -> Result<GroupedCounts> {
     if min_cells == 0 {
         return Err(invalid("minimum cells must be positive"));
     }
@@ -139,6 +150,18 @@ pub fn aggregate(
     let mut assignments: BTreeMap<Vec<String>, Vec<usize>> = BTreeMap::new();
     for (cell, barcode) in matrix.barcodes().iter().enumerate() {
         let row = metadata.row(barcode)?;
+        if !multiplexed
+            && let Some(origin) = matrix
+                .provenance()
+                .map(|p| p.sample(cell))
+                .transpose()?
+                .flatten()
+            && value(row, indices[0])? != origin
+        {
+            return Err(invalid(format!(
+                "sample assignment disagrees with library for {barcode}. Use --multiplexed only with independent demultiplexing"
+            )));
+        }
         let group = indices
             .iter()
             .map(|&index| value(row, index).map(str::to_owned))
@@ -189,7 +212,7 @@ pub fn aggregate(
         values,
     )?;
     counts.provenance = matrix.provenance().cloned().map(|mut p| {
-        p.pseudobulk = true;
+        p.grouped();
         p
     });
     Ok(GroupedCounts {

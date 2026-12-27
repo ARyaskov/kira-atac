@@ -68,8 +68,11 @@ pub fn merge<'a>(
         }
     }
 
-    let provenance =
+    let mut provenance =
         crate::provenance::Provenance::combine(inputs.iter().map(|(_, m)| m.provenance()))?;
+    if let Some(p) = &mut provenance {
+        p.attach_runs(inputs.iter().map(|(_, m)| m.barcodes().len()).collect())?;
+    }
     let mut features = first.features().to_vec();
     features.sort_unstable_by(|a, b| a.id.cmp(&b.id));
     let feature_ids: HashMap<&str, usize> = features
@@ -88,7 +91,14 @@ pub fn merge<'a>(
     for (sample_index, (sample, matrix)) in inputs.into_iter().enumerate() {
         let feature_order = match_features(sample, matrix.features(), &features, &feature_ids)?;
         let encoded = sample.replace('%', "%25").replace(':', "%3A");
-        samples.push(sample.to_owned());
+        // Namespaces disambiguate barcodes. Replicates use original biological sample IDs.
+        let biological = matrix
+            .provenance()
+            .map(|p| p.sample(0))
+            .transpose()?
+            .flatten()
+            .unwrap_or(sample);
+        samples.push(biological.to_owned());
         let mut ordered_columns: Vec<_> = (0..matrix.barcodes().len()).collect();
         ordered_columns.sort_unstable_by_key(|&column| &matrix.barcodes()[column]);
 

@@ -394,6 +394,9 @@ enum Command {
     },
     /// Sum raw counts by independent sample and optional metadata strata.
     Pseudobulk {
+        /// Accept externally verified sample assignments from a multiplexed library.
+        #[arg(long)]
+        multiplexed: bool,
         /// Accept unverified count units and reference for legacy bundles.
         #[arg(long)]
         allow_legacy: bool,
@@ -1721,10 +1724,14 @@ fn run(command: Command) -> Result<()> {
             out,
         } => {
             let mut sources = Vec::new();
+            let mut locations = std::collections::HashSet::new();
             for matrix in &matrices {
                 let (sample, path) = matrix
                     .split_once('=')
                     .ok_or_else(|| invalid("each matrix input must be sample=path"))?;
+                if !locations.insert(fs::canonicalize(path)?) {
+                    return Err(invalid("repeated input library path"));
+                }
                 let matrix = normalization::read_mex(Path::new(path))?;
                 require_counts(&matrix, false, allow_legacy)?;
                 sources.push((sample, matrix));
@@ -1739,6 +1746,7 @@ fn run(command: Command) -> Result<()> {
             })?;
         }
         Command::Pseudobulk {
+            multiplexed,
             allow_legacy,
             input: path,
             metadata,
@@ -1749,7 +1757,13 @@ fn run(command: Command) -> Result<()> {
             let matrix = normalization::read_mex(&path)?;
             require_counts(&matrix, false, allow_legacy)?;
             let metadata = Metadata::read(input(&metadata)?, "barcode")?;
-            let result = pseudobulk::aggregate(&matrix, &metadata, &group_by, min_cells)?;
+            let result = pseudobulk::aggregate_assigned(
+                &matrix,
+                &metadata,
+                &group_by,
+                min_cells,
+                multiplexed,
+            )?;
             write_directory(&out, |directory| {
                 result.counts.write_mex(&directory.join("counts"))?;
                 output(&directory.join("groups.tsv"), |writer| {

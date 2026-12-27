@@ -43,6 +43,15 @@ pub struct Provenance {
     pub sequence_sha256: Option<String>,
     pub pseudobulk: bool,
     sources: Vec<Source>,
+    /// Number of consecutive columns belonging to each source in a merged assay.
+    #[serde(default)]
+    column_runs: Vec<usize>,
+    #[serde(default = "unknown_state")]
+    pub barcode_state: String,
+    #[serde(default)]
+    pub paired_gex_sha256: Option<String>,
+    #[serde(default)]
+    pub groups_sha256: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -59,7 +68,47 @@ struct Manifest {
     provenance: Option<Provenance>,
 }
 
+fn unknown_state() -> String {
+    "unknown".into()
+}
+
 impl Provenance {
+    pub(crate) fn attach_runs(&mut self, runs: Vec<usize>) -> Result<()> {
+        if !self.sources.is_empty() && runs.len() != self.sources.len() {
+            return Err(Error::Invalid(
+                "merge original libraries instead of nested or unbound matrices".into(),
+            ));
+        }
+        self.column_runs = runs;
+        self.paired_gex_sha256 = None;
+        Ok(())
+    }
+
+    pub(crate) fn sample(&self, column: usize) -> Result<Option<&str>> {
+        if self.sources.is_empty() {
+            return Ok(None);
+        }
+        if self.column_runs.is_empty() && self.sources.len() == 1 {
+            return Ok(Some(&self.sources[0].sample));
+        }
+        let mut end = 0;
+        for (source, n) in self.sources.iter().zip(&self.column_runs) {
+            end += n;
+            if column < end {
+                return Ok(Some(&source.sample));
+            }
+        }
+        Err(Error::Invalid(
+            "missing per-column library identity, merge original libraries".into(),
+        ))
+    }
+
+    pub(crate) fn grouped(&mut self) {
+        self.column_runs.clear();
+        self.paired_gex_sha256 = None;
+        self.pseudobulk = true;
+    }
+
     pub(crate) fn new(options: &MatrixOptions) -> Self {
         Self {
             counting: options.counting,
@@ -71,6 +120,10 @@ impl Provenance {
             sequence_sha256: None,
             pseudobulk: false,
             sources: Vec::new(),
+            column_runs: Vec::new(),
+            barcode_state: unknown_state(),
+            paired_gex_sha256: None,
+            groups_sha256: None,
         }
     }
 
@@ -160,6 +213,17 @@ impl Provenance {
                             .into(),
                     ));
                 }
+            }
+        }
+        if let Some(p) = &result {
+            let mut seen = std::collections::HashSet::new();
+            if p.sources
+                .iter()
+                .any(|s| !seen.insert((&s.sample, &s.library)))
+            {
+                return Err(Error::Invalid(
+                    "repeated sample/library in matrix merge".into(),
+                ));
             }
         }
         Ok(result)
@@ -261,6 +325,17 @@ pub(crate) fn read(
     }
     if let Some(p) = &m.provenance {
         p.validate()?;
+        if !p.column_runs.is_empty()
+            && (p.column_runs.len() != p.sources.len()
+                || p.column_runs
+                    .iter()
+                    .try_fold(0usize, |n, m| n.checked_add(*m))
+                    != Some(columns.len()))
+        {
+            return Err(Error::Invalid(
+                "source ranges disagree with column axis".into(),
+            ));
+        }
     }
     Ok(m.provenance)
 }
