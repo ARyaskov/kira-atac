@@ -21,7 +21,7 @@ def run(binary, root, *arguments):
     subprocess.run([binary, *arguments], cwd=root, check=True)
 
 
-def verify(atac, scg, root):
+def verify(atac, scg, root, native=False):
     (root / "matrix.mtx").write_text(
         "%%MatrixMarket matrix coordinate integer general\n2 3 3\n"
         + "".join(f"{row} {column} {value}\n" for row, column, value in COUNTS),
@@ -34,7 +34,8 @@ def verify(atac, scg, root):
         "--input", "matrix.mtx", "--features", "peaks.bed", "--barcodes", "barcodes.tsv",
         "--out", "input-mex")
     run(atac, root, "interchange", "--from", "kira-mex", "--to", "h5ad",
-        "--input", "input-mex", "--out", "atac.h5ad", "--python", sys.executable)
+        "--input", "input-mex", "--out", "atac.h5ad",
+        *(["--native", "--python", "missing-python"] if native else ["--python", sys.executable]))
     h5ad = ad.read_h5ad(root / "atac.h5ad")
     assert h5ad.obs_names.tolist() == BARCODES and h5ad.var_names.tolist() == PEAKS
     assert h5ad.var["feature_type"].tolist() == ["Peaks"] * 2
@@ -84,6 +85,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("atac", type=Path)
     parser.add_argument("scg", type=Path)
+    parser.add_argument("--native", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory() as directory:
-        verify(args.atac.resolve(strict=True), args.scg.resolve(strict=True), Path(directory))
+        verify(args.atac.resolve(strict=True), args.scg.resolve(strict=True), Path(directory), args.native)
