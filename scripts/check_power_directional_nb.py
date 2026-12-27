@@ -39,6 +39,9 @@ def run(binary, root, seed, alternative):
     for key, row in matrices["two-sided"].items():
         for direction, rows in matrices.items():
             candidate = rows[key]
+            label = "quasi-likelihood" + ("" if direction == "two-sided" else "-" + direction)
+            if candidate["nb_test"] != label:
+                raise ValueError("Missing NB direction label")
             for field in ("likelihood_ratio", "log2_rate_ratio", "fit_status", "denominator_df"):
                 if candidate[field] != row[field]:
                     raise ValueError(f"{direction} changed the fit for {key}: {field}")
@@ -93,7 +96,11 @@ def main():
                 for i in range(args.replicates)
             ]
             panels[name] = {
-                direction: aggregate([row[direction] for row in receipts])
+                direction: {
+                    **aggregate([row[direction] for row in receipts]),
+                    "cohorts_with_false_calls": sum(
+                        row[direction]["false_discoveries"] > 0 for row in receipts),
+                }
                 for direction in receipts[0]
             }
     print(json.dumps({"replicates": args.replicates, "scenarios": panels}, indent=2))

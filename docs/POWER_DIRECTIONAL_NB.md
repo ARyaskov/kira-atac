@@ -15,7 +15,9 @@ the same denominator degrees of freedom. The sign is the fitted log
 rate ratio for the supplied contrast. Both directions use the same
 counts, fit, feature filter, failure handling and BH denominator.
 A result unavailable under the two-sided test remains unavailable
-under both directional tests.
+under both directional tests. In saved TSV output the `nb_test` value
+has a `-greater` or `-less` suffix for directional tests, including
+unavailable rows. Two-sided tests keep the original method name.
 
 The paired CLI regression independently derives the signed t
 probabilities for a fixed-dispersion fixture. Its positive contrast has
@@ -49,3 +51,24 @@ The greater analysis had mean false discovery proportion 1.26% in the
 mixed cohorts. The gain depends on the direction assumption and the
 number of hypotheses. With eight null cohorts, rare false discovery
 events remain poorly resolved.
+
+## Expanded validation
+
+The same check with `--replicates 64` includes the initial eight seeds
+and 56 additional seeds per panel. The frozen model and thresholds
+were unchanged. Of 10,240 simulated global-null features, two did
+not meet the sample count filter. Five of the 10,238 eligible tests
+had unavailable p-values. In mixed cohorts 10,234 features passed the
+filter and two results were unavailable. Power uses all 2,560 simulated
+positive effects. Mean FDP averages cohort-level proportions, counting
+zero discoveries as zero FDP.
+
+| Alternative | Null p ≤ 0.05 | Null cohorts with BH calls | True mixed discoveries | False mixed discoveries | Mean mixed FDP |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Two-sided | 370 / 10238 | 1 / 64 | 441 / 2560 (17.23%) | 10 | 0.97% |
+| Greater | 456 / 10238 | 1 / 64 | 782 / 2560 (30.55%) | 20 | 1.89% |
+| Less | 400 / 10238 | 1 / 64 | 0 / 2560 | 0 | 0.00% |
+
+The smaller panel overstated directional power. The expanded panel
+still shows a benefit under a correct direction, at the cost of more
+false discoveries. It does not establish calibration for other designs.

@@ -213,6 +213,14 @@ fn paired_ql_profiles_out_zero_donors_and_keeps_the_full_bh_family() {
             (p - expected).abs() < 1e-8,
             "{direction}: {p} vs {expected}"
         );
+        let label = if direction == "two-sided" {
+            "quasi-likelihood".to_owned()
+        } else {
+            format!("quasi-likelihood-{direction}")
+        };
+        for line in rows.lines().skip(1) {
+            assert_eq!(line.split('\t').nth(7), Some(label.as_str()));
+        }
         if direction == "greater" {
             assert!((q - 3.0 * expected).abs() < 1e-8);
         }

@@ -660,6 +660,11 @@ pub(super) fn write_analysis(
             "Experimental dispersion or quasi-likelihood inference. Calibrate error rates on assay-matched replicates before drawing biological conclusions."
         );
     }
+    // A saved table must identify the tested tail even without the CLI log.
+    let method_name = match options.nb_alternative {
+        NbAlternative::TwoSided => method_name.to_owned(),
+        _ => format!("{method_name}-{alternative}"),
+    };
     writeln!(
         writer,
         "feature_id\tlog2_rate_ratio\tdispersion\tlikelihood_ratio\tp_value\tq_value\tfit_status\tnb_test\ttest_statistic\tquasi_dispersion\tdenominator_df"
