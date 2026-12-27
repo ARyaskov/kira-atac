@@ -194,6 +194,32 @@ fn paired_ql_profiles_out_zero_donors_and_keeps_the_full_bh_family() {
     assert_eq!(boundary[4], "NA");
     assert_eq!(boundary[6], "boundary-all-zero-condition");
 
+    for (direction, expected) in [
+        ("greater", 0.000_770_712_575_191_901),
+        ("less", 0.999_229_287_424_808_1),
+        ("two-sided", 0.001_541_425_150_383_802),
+    ] {
+        let outcome = run(&["--nb-alternative", direction]);
+        assert!(
+            outcome.status.success(),
+            "{}",
+            String::from_utf8_lossy(&outcome.stderr)
+        );
+        let rows = String::from_utf8(outcome.stdout).unwrap();
+        let fit: Vec<_> = rows.lines().nth(1).unwrap().split('\t').collect();
+        let p = fit[4].parse::<f64>().unwrap();
+        let q = fit[5].parse::<f64>().unwrap();
+        assert!(
+            (p - expected).abs() < 1e-8,
+            "{direction}: {p} vs {expected}"
+        );
+        if direction == "greater" {
+            assert!((q - 3.0 * expected).abs() < 1e-8);
+        }
+        let boundary: Vec<_> = rows.lines().nth(2).unwrap().split('\t').collect();
+        assert_eq!(boundary[4], "NA");
+    }
+
     // Globally z and condition are independent. After excluding d0, z encodes
     // the condition and the target contrast no longer has a unique estimate.
     let aliased = run(&["--covariate", "z"]);

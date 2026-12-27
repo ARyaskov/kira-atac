@@ -36,6 +36,15 @@ pub enum NbTest {
     QuasiLikelihood,
 }
 
+/// Direction of the prespecified condition alternative for NB inference.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum NbAlternative {
+    #[default]
+    TwoSided,
+    Greater,
+    Less,
+}
+
 /// CLI options shared by the differential methods.
 #[derive(Args, Clone, Debug)]
 pub struct DifferentialDesign {
@@ -84,6 +93,9 @@ pub struct DifferentialDesign {
     /// NB test. Defaults to QL with estimated dispersion and LRT with fixed dispersion.
     #[arg(long, value_enum)]
     pub nb_test: Option<NbTest>,
+    /// Prespecified NB alternative for the treated-to-control rate ratio.
+    #[arg(long, value_enum, default_value = "two-sided")]
+    pub nb_alternative: NbAlternative,
     /// Feature dispersion estimator for the NB model.
     #[arg(long, value_enum, default_value = "pearson")]
     pub nb_dispersion: DispersionMethod,
@@ -110,6 +122,7 @@ impl Default for DifferentialDesign {
             normalization_features: None,
             permutation_threads: 1,
             nb_test: None,
+            nb_alternative: NbAlternative::TwoSided,
             nb_dispersion: DispersionMethod::Pearson,
             dispersion: None,
         }
@@ -197,10 +210,11 @@ impl<'a> Comparison<'a> {
                 || !design.covariate.is_empty()
                 || design.dispersion.is_some()
                 || design.nb_test.is_some()
+                || design.nb_alternative != NbAlternative::TwoSided
                 || design.nb_dispersion != DispersionMethod::Pearson)
         {
             return Err(invalid(
-                "pairing, batch adjustment, covariates, and dispersion require --method negative-binomial",
+                "pairing, batch adjustment, covariates, and NB test settings require --method negative-binomial",
             ));
         }
         if design.method == DifferentialMethod::NegativeBinomial && design.permutation_threads != 1

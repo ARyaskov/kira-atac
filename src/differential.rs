@@ -27,7 +27,9 @@ mod nb;
 mod permutation;
 mod size_factors;
 
-pub use design::{DifferentialDesign, DifferentialMethod, DispersionMethod, NbTest, analyze};
+pub use design::{
+    DifferentialDesign, DifferentialMethod, DispersionMethod, NbAlternative, NbTest, analyze,
+};
 pub use size_factors::Normalization;
 
 #[derive(Clone, Copy, Debug)]

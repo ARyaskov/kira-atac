@@ -5,7 +5,7 @@ use std::{
     io::Write,
 };
 
-use super::design::{Comparison, DifferentialDesign, DispersionMethod, NbTest};
+use super::design::{Comparison, DifferentialDesign, DispersionMethod, NbAlternative, NbTest};
 use crate::{Error, Result};
 
 mod dispersion;
@@ -450,6 +450,18 @@ fn chi_square_tail(statistic: f64) -> f64 {
     }
 }
 
+// With one contrast, the signed square root of chi-square or F(1, df)
+// uses the corresponding symmetric normal or Student t reference.
+fn signed_tail(two_sided: f64, effect: f64, alternative: NbAlternative) -> f64 {
+    match alternative {
+        NbAlternative::TwoSided => two_sided,
+        NbAlternative::Greater if effect > 0.0 => 0.5 * two_sided,
+        NbAlternative::Less if effect < 0.0 => 0.5 * two_sided,
+        NbAlternative::Greater | NbAlternative::Less if effect == 0.0 => 0.5,
+        NbAlternative::Greater | NbAlternative::Less => 1.0 - 0.5 * two_sided,
+    }
+}
+
 struct Estimate {
     log2_change: f64,
     likelihood_ratio: f64,
@@ -581,10 +593,11 @@ pub(super) fn write_analysis(
                 let quasi_dispersion = (method == NbTest::QuasiLikelihood)
                     .then(|| ((full.deviance + PRIOR_DF) / (df + PRIOR_DF)).max(1.0));
                 let statistic = ratio / quasi_dispersion.unwrap_or(1.0);
-                let p = match method {
+                let two_sided = match method {
                     NbTest::Lrt => chi_square_tail(statistic),
                     NbTest::QuasiLikelihood => f_distribution::upper_tail(statistic, df + PRIOR_DF),
                 };
+                let p = signed_tail(two_sided, log2_change, options.nb_alternative);
                 Some(Estimate {
                     log2_change,
                     likelihood_ratio: ratio,
@@ -633,8 +646,13 @@ pub(super) fn write_analysis(
         NbTest::Lrt => "lrt",
         NbTest::QuasiLikelihood => "quasi-likelihood",
     };
+    let alternative = match options.nb_alternative {
+        NbAlternative::TwoSided => "two-sided",
+        NbAlternative::Greater => "greater",
+        NbAlternative::Less => "less",
+    };
     eprintln!(
-        "Negative binomial GLM used {method_name} for {} features. Boundary fits: {boundary}. Nonestimable contrasts: {nonestimable}. Nonconverged fits: {nonconverged}. Full residual degrees of freedom: {global_df}. Features fit after removing zero donor pairs: {reduced}.",
+        "Negative binomial GLM used {method_name} ({alternative}) for {} features. Boundary fits: {boundary}. Nonestimable contrasts: {nonestimable}. Nonconverged fits: {nonconverged}. Full residual degrees of freedom: {global_df}. Features fit after removing zero donor pairs: {reduced}.",
         rows.len()
     );
     if options.dispersion.is_none() || method == NbTest::QuasiLikelihood {

@@ -926,6 +926,7 @@
         "--min-nonzero-samples",
         "--min-replicates",
         "--min-total-count",
+        "--nb-alternative",
         "--nb-dispersion",
         "--nb-test",
         "--normalization",
