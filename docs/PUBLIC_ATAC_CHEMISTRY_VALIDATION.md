@@ -80,3 +80,23 @@ Accounting for the discreteness of each block's test, the expected counts
 under the binomial model were 3,580 and 32. Adjacent blocks can have
 dependent coverage. This diagnostic does not calibrate the genome-wide
 FDR of peaks in true cells or estimate a general dispersion parameter.
+
+## Full-depth empirical calls
+
+The cache-free path processed every fragment row in both libraries.
+Use the same inputs as above with `--stream --every 1 --mode octave`.
+An independent interval union, exact fractional ranks and an independent
+BY calculation checked all barcodes and all decisions.
+
+| Chemistry | Rows | Barcodes | Producer cells | Testable producer cells | Testable held-out negatives | Calls |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| v1 | 8,294,855 | 151,688 | 413 | 310 | 75,636 | 0 |
+| v1.1 | 10,891,721 | 219,780 | 484 | 466 | 109,648 | 0 |
+
+At q <= 0.05 the observed agreement with positive manufacturer labels
+was zero, including among testable barcodes. Control coverage and the
+discreteness of ranks constrain the method. An empty result is not
+evidence of an empty library. Use external labels for these libraries.
+The two releases share a nuclei preparation and provide no independent
+biological truth about the background. No thresholds were tuned to these
+labels.
