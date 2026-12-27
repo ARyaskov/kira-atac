@@ -454,6 +454,14 @@ impl Cache {
             if previous.is_some_and(|prior| prior.key() > row.key()) {
                 return Err(invalid("fragment rows are out of coordinate order"));
             }
+            if self.deduplication == Deduplication::Collapsed
+                && previous.is_some_and(|p| {
+                    (p.contig, p.start, p.end, p.barcode, p.strand)
+                        == (row.contig, row.start, row.end, row.barcode, row.strand)
+                })
+            {
+                return Err(invalid("duplicate row in collapsed cache"));
+            }
             let range = &mut contig_ranges[row.contig as usize];
             let expected_end = match previous {
                 Some(prior) if prior.contig == row.contig => prior.maximum_end.max(row.end),
@@ -1041,6 +1049,28 @@ mod tests {
 
         Cache::write(&path, cache.metadata(), &[expected])?;
         assert_eq!(fs::read(&path)?, golden);
+        Ok(())
+    }
+
+    #[test]
+    fn collapsed_cache_rejects_repeat_keys_even_with_a_valid_checksum() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("repeated");
+        Cache::write(
+            &path,
+            &metadata(),
+            &[
+                fragment("chr1", 0, 1, "AAA", 1),
+                fragment("chr1", 0, 1, "AAA", 3),
+            ],
+        )?;
+        let mut bytes = fs::read(path)?;
+        bytes[15] = 1;
+        let len = bytes.len() - CHECKSUM_SIZE;
+        let mut digest = Crc::new();
+        digest.update(&bytes[..len]);
+        bytes[len..].copy_from_slice(&digest.sum().to_le_bytes());
+        assert!(Cache::from_bytes(bytes).is_err());
         Ok(())
     }
 

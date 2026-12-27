@@ -6,6 +6,12 @@ represents an imported observation with its own read support. Input
 deduplication, annotation provenance and source sequence verification belong
 to the calling workflow.
 
+Caches written before the status extension carry zero (unknown). Older
+readers that require two zero reserved bytes reject explicit declarations.
+The reader and writer check that collapsed rows have distinct contig,
+start, end, barcode and strand keys. The status does not prove molecular
+independence or identify PCR duplicates in the absence of supporting data.
+
 ## Header and sections
 
 | Offset | Type | Meaning |
@@ -16,7 +22,8 @@ to the calling workflow.
 | 11 | u8 | Dictionary ID width `4` |
 | 12 | u8 | Coordinate state. `0` unknown, `1` raw alignment, `2` Tn5-adjusted |
 | 13 | u8 | Little-endian marker `1` |
-| 14 | 2 bytes | Reserved zero bytes |
+| 14 | u8 | Reserved zero byte |
+| 15 | u8 | Deduplication. 0 unknown, 1 collapsed, 2 uncollapsed |
 | 16 | 96 bytes | Six section descriptors, each a u64 absolute offset and a u64 byte length |
 
 The first section starts at byte 112. Sections are contiguous in directory
