@@ -1,6 +1,9 @@
 //! Sample-level NB2 GLMs with log offsets and regularized dispersion.
 
-use std::{collections::BTreeSet, io::Write};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Write,
+};
 
 use super::design::{Comparison, DifferentialDesign, DispersionMethod, NbTest};
 use crate::{Error, Result};
@@ -96,6 +99,101 @@ impl ModelDesign {
     fn residual_df(&self) -> usize {
         self.full.len() - self.full[0].len()
     }
+}
+
+/// The comparison has already validated one sample per condition per donor.
+fn paired_rows(comparison: &Comparison<'_>) -> Vec<[usize; 2]> {
+    let mut donors = BTreeMap::<_, [usize; 2]>::new();
+    for (index, row) in comparison.rows.iter().enumerate() {
+        donors.entry(row.donor).or_default()[usize::from(row.treated)] = index;
+    }
+    donors.into_values().collect()
+}
+
+enum FeatureFit<'a> {
+    Full(&'a ModelDesign, &'a [f64]),
+    Reduced(ModelDesign, Vec<f64>),
+    NoContrast,
+}
+
+impl FeatureFit<'_> {
+    fn design(&self) -> Option<(&ModelDesign, &[f64])> {
+        match self {
+            Self::Full(design, counts) => Some((design, counts)),
+            Self::Reduced(design, counts) => Some((design, counts)),
+            Self::NoContrast => None,
+        }
+    }
+}
+
+/// Choose a basis of the residual design, with treatment considered last.
+/// Keep the original columns so the last fitted coefficient remains the log
+/// rate ratio. Reorthogonalization stabilizes rank checks after row selection.
+fn independent_columns(matrix: &[&Vec<f64>]) -> Vec<usize> {
+    let mut basis = Vec::<Vec<f64>>::new();
+    let mut independent = Vec::new();
+    for column in 0..matrix[0].len() {
+        let mut values: Vec<_> = matrix.iter().map(|row| row[column]).collect();
+        for _ in 0..2 {
+            for direction in &basis {
+                let projection = dot(&values, direction);
+                for (value, direction) in values.iter_mut().zip(direction) {
+                    *value -= direction * projection;
+                }
+            }
+        }
+        let norm = dot(&values, &values).sqrt();
+        if norm > (matrix.len() as f64).sqrt() * 1e-6 {
+            values.iter_mut().for_each(|value| *value /= norm);
+            basis.push(values);
+            independent.push(column);
+        }
+    }
+    independent
+}
+
+fn feature_fit<'a>(design: &'a ModelDesign, y: &'a [f64], pairs: &[[usize; 2]]) -> FeatureFit<'a> {
+    // A donor intercept can make both means approach zero independently of
+    // the contrast. At that limit the pair contributes zero to both deviances.
+    // Single zero counts in otherwise informative pairs must be retained.
+    let zero_pair = |&[control, treated]: &[usize; 2]| y[control] == 0.0 && y[treated] == 0.0;
+    if !pairs.iter().any(zero_pair) {
+        return FeatureFit::Full(design, y);
+    }
+    let mut rows: Vec<_> = pairs
+        .iter()
+        .filter(|pair| !zero_pair(pair))
+        .flatten()
+        .copied()
+        .collect();
+    if rows.is_empty() {
+        return FeatureFit::NoContrast;
+    }
+    rows.sort_unstable();
+    let original: Vec<_> = rows.iter().map(|&index| &design.full[index]).collect();
+    let independent = independent_columns(&original);
+    let contrast = design.null[0].len();
+    if independent.last() != Some(&contrast) {
+        return FeatureFit::NoContrast;
+    }
+    let full: Vec<Vec<f64>> = original
+        .iter()
+        .map(|row| independent.iter().map(|&column| row[column]).collect())
+        .collect();
+    let null = full
+        .iter()
+        .map(|row| row[..row.len() - 1].to_vec())
+        .collect();
+    let offsets = rows.iter().map(|&index| design.offsets[index]).collect();
+    let counts = rows.iter().map(|&index| y[index]).collect();
+    FeatureFit::Reduced(
+        ModelDesign {
+            full,
+            null,
+            offsets,
+        },
+        counts,
+    )
 }
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -364,7 +462,8 @@ struct RowResult {
     feature: usize,
     dispersion: f64,
     estimate: Option<Estimate>,
-    boundary: bool,
+    failure: &'static str,
+    denominator_df: Option<f64>,
     adjusted: f64,
 }
 
@@ -395,7 +494,12 @@ pub(super) fn write_analysis(
     } else {
         NbTest::QuasiLikelihood
     });
-    let df = design.residual_df() as f64;
+    let pairs = if options.paired {
+        paired_rows(comparison)
+    } else {
+        Vec::new()
+    };
+    let global_df = design.residual_df() as f64;
     let mut dispersions = Vec::new();
     let mut abundances = Vec::new();
     if options.dispersion.is_none() {
@@ -414,10 +518,13 @@ pub(super) fn write_analysis(
             let estimate = if all_zero_condition(comparison, &response) {
                 None
             } else {
-                match options.nb_dispersion {
-                    DispersionMethod::Pearson => dispersion::pearson(&design, &response),
-                    DispersionMethod::CoxReid => dispersion::cox_reid(&design, &response),
-                }
+                feature_fit(&design, &response, &pairs)
+                    .design()
+                    .filter(|(model, _)| model.residual_df() != 0)
+                    .and_then(|(model, counts)| match options.nb_dispersion {
+                        DispersionMethod::Pearson => dispersion::pearson(model, counts),
+                        DispersionMethod::CoxReid => dispersion::cox_reid(model, counts),
+                    })
             };
             dispersions.push(estimate);
         }
@@ -429,55 +536,71 @@ pub(super) fn write_analysis(
     }
     let trend = dispersion::trend(&abundances, &dispersions);
     let mut rows = Vec::with_capacity(features.len());
+    let mut reduced = 0usize;
     for (index, feature) in features.into_iter().enumerate() {
         counts.fill(feature, &mut response)?;
+        let feature_model = feature_fit(&design, &response, &pairs);
+        reduced += usize::from(matches!(&feature_model, FeatureFit::Reduced(..)));
+        let feature_design = feature_model.design();
+        let df = feature_design.map(|(model, _)| model.residual_df() as f64);
         let dispersion = options.dispersion.unwrap_or_else(|| match method {
             NbTest::QuasiLikelihood => trend[index],
             NbTest::Lrt => dispersions[index].map_or(trend[index], |estimate| {
+                let df = df.unwrap_or(0.0);
                 let weight = df / (df + PRIOR_DF);
                 (weight * estimate.ln() + (1.0 - weight) * trend[index].ln()).exp()
             }),
         });
-        let boundary = all_zero_condition(comparison, &response);
-        let estimate = if boundary {
-            // A zero condition drives its coefficient to infinity under the log link.
-            // Preserve the hypothesis and report why no finite coefficient exists.
-            None
+        let failure = if all_zero_condition(comparison, &response) {
+            "boundary-all-zero-condition"
+        } else if feature_design.is_none() {
+            "nonestimable-contrast"
         } else {
-            fit(&design.full, &response, &design.offsets, dispersion)
-                .zip(fit(&design.null, &response, &design.offsets, dispersion))
-                .and_then(|(full, null)| {
-                    let ratio = null.deviance - full.deviance;
-                    let tolerance = 1e-7 * (1.0 + null.deviance);
-                    if ratio < -tolerance {
-                        return None;
-                    }
-                    let ratio = ratio.max(0.0);
-                    let log2_change = full.coefficients.last().expect("treatment coefficient")
-                        / std::f64::consts::LN_2;
-                    let quasi_dispersion = (method == NbTest::QuasiLikelihood)
-                        .then(|| ((full.deviance + PRIOR_DF) / (df + PRIOR_DF)).max(1.0));
-                    let statistic = ratio / quasi_dispersion.unwrap_or(1.0);
-                    let p = match method {
-                        NbTest::Lrt => chi_square_tail(statistic),
-                        NbTest::QuasiLikelihood => {
-                            f_distribution::upper_tail(statistic, df + PRIOR_DF)
-                        }
-                    };
-                    Some(Estimate {
-                        log2_change,
-                        likelihood_ratio: ratio,
-                        statistic,
-                        quasi_dispersion,
-                        p,
-                    })
-                })
+            "nonconverged"
         };
+        let estimate = feature_design
+            .filter(|_| failure == "nonconverged")
+            .and_then(|(model, response)| {
+                fit(&model.full, response, &model.offsets, dispersion).zip(fit(
+                    &model.null,
+                    response,
+                    &model.offsets,
+                    dispersion,
+                ))
+            })
+            .and_then(|(full, null)| {
+                let df = df.expect("df from successful full design");
+                let ratio = null.deviance - full.deviance;
+                let tolerance = 1e-7 * (1.0 + null.deviance);
+                if ratio < -tolerance {
+                    return None;
+                }
+                let ratio = ratio.max(0.0);
+                let log2_change = full.coefficients.last().expect("treatment coefficient")
+                    / std::f64::consts::LN_2;
+                let quasi_dispersion = (method == NbTest::QuasiLikelihood)
+                    .then(|| ((full.deviance + PRIOR_DF) / (df + PRIOR_DF)).max(1.0));
+                let statistic = ratio / quasi_dispersion.unwrap_or(1.0);
+                let p = match method {
+                    NbTest::Lrt => chi_square_tail(statistic),
+                    NbTest::QuasiLikelihood => f_distribution::upper_tail(statistic, df + PRIOR_DF),
+                };
+                Some(Estimate {
+                    log2_change,
+                    likelihood_ratio: ratio,
+                    statistic,
+                    quasi_dispersion,
+                    p,
+                })
+            });
         rows.push(RowResult {
             feature,
             dispersion,
             estimate,
-            boundary,
+            failure,
+            denominator_df: df
+                .filter(|_| method == NbTest::QuasiLikelihood)
+                .map(|df| df + PRIOR_DF),
             adjusted: 1.0,
         });
     }
@@ -498,20 +621,21 @@ pub(super) fn write_analysis(
             "negative binomial model did not converge for any retained feature",
         ));
     }
-    let boundary = rows.iter().filter(|row| row.boundary).count();
+    let count_failures = |status: &str| {
+        rows.iter()
+            .filter(|row| row.estimate.is_none() && row.failure == status)
+            .count()
+    };
+    let boundary = count_failures("boundary-all-zero-condition");
+    let nonestimable = count_failures("nonestimable-contrast");
+    let nonconverged = count_failures("nonconverged");
     let method_name = match method {
         NbTest::Lrt => "lrt",
         NbTest::QuasiLikelihood => "quasi-likelihood",
     };
-    let test_df = if method == NbTest::QuasiLikelihood {
-        (df + PRIOR_DF).to_string()
-    } else {
-        "NA".to_owned()
-    };
     eprintln!(
-        "Negative binomial GLM used {method_name} for {} features. Boundary fits: {boundary}. Nonconverged fits: {}. Residual degrees of freedom: {df}.",
-        rows.len(),
-        failures - boundary
+        "Negative binomial GLM used {method_name} for {} features. Boundary fits: {boundary}. Nonestimable contrasts: {nonestimable}. Nonconverged fits: {nonconverged}. Full residual degrees of freedom: {global_df}. Features fit after removing zero donor pairs: {reduced}.",
+        rows.len()
     );
     if options.dispersion.is_none() || method == NbTest::QuasiLikelihood {
         eprintln!(
@@ -524,6 +648,9 @@ pub(super) fn write_analysis(
     )?;
     for row in rows {
         let id = &comparison.matrix.features()[row.feature].id;
+        let test_df = row
+            .denominator_df
+            .map_or_else(|| "NA".to_owned(), |df| df.to_string());
         if let Some(estimate) = row.estimate {
             let quasi = estimate
                 .quasi_dispersion
@@ -539,11 +666,7 @@ pub(super) fn write_analysis(
                 estimate.statistic
             )?;
         } else {
-            let status = if row.boundary {
-                "boundary-all-zero-condition"
-            } else {
-                "nonconverged"
-            };
+            let status = row.failure;
             writeln!(
                 writer,
                 "{id}\tNA\t{}\tNA\tNA\tNA\t{status}\t{method_name}\tNA\tNA\t{test_df}",

@@ -89,3 +89,123 @@ fn fixed_nb_ql_matches_r_reference_and_marks_boundary_fit() {
     assert_eq!(boundary[6], "boundary-all-zero-condition");
     assert!(rows.next().is_none());
 }
+
+#[test]
+fn paired_ql_profiles_out_zero_donors_and_keeps_the_full_bh_family() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let input = root.join("pseudobulk");
+    let counts = input.join("counts");
+    fs::create_dir_all(&counts).unwrap();
+    fs::write(
+        counts.join("peaks.bed"),
+        "chr1\t0\t1\tsparse\nchr1\t1\t2\tboundary\nchr1\t2\t3\tcontrol\n",
+    )
+    .unwrap();
+    gzip(
+        &counts.join("features.tsv.gz"),
+        "sparse\tsparse\tPeaks\nboundary\tboundary\tPeaks\ncontrol\tcontrol\tPeaks\n",
+    );
+    let mut ids = String::new();
+    let mut groups = String::from("group_id\tsample_id\tcell_count\n");
+    let mut samples = String::from("sample_id\tcondition\tdonor_id\texposure\tz\n");
+    let mut matrix = String::from("%%MatrixMarket matrix coordinate integer general\n3 8 17\n");
+    for (i, (signal, exposure)) in [0, 0, 0, 5, 2, 18, 5, 23]
+        .into_iter()
+        .zip([900, 12, 80, 100, 120, 100, 130, 160])
+        .enumerate()
+    {
+        let condition = if i % 2 == 0 { "A" } else { "B" };
+        let donor = i / 2;
+        let z = if donor == 0 { 2 } else { i % 2 };
+        writeln!(ids, "g{}", i + 1).unwrap();
+        writeln!(groups, "g{}\ts{i}\t10", i + 1).unwrap();
+        writeln!(samples, "s{i}\t{condition}\td{donor}\t{exposure}\t{z}").unwrap();
+        writeln!(matrix, "3 {} {exposure}", i + 1).unwrap();
+        if signal > 0 {
+            writeln!(matrix, "1 {} {signal}", i + 1).unwrap();
+        }
+        if condition == "B" {
+            writeln!(matrix, "2 {} 5", i + 1).unwrap();
+        }
+    }
+    gzip(&counts.join("barcodes.tsv.gz"), &ids);
+    gzip(&counts.join("matrix.mtx.gz"), &matrix);
+    fs::write(input.join("groups.tsv"), groups).unwrap();
+    fs::write(root.join("samples.tsv"), samples).unwrap();
+    let run = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_kira-atac"))
+            .current_dir(root)
+            .args([
+                "differential",
+                "--allow-legacy",
+                "--input",
+                "pseudobulk",
+                "--metadata",
+                "samples.tsv",
+                "--contrast",
+                "condition,B,A",
+                "--method",
+                "negative-binomial",
+                "--paired",
+                "--dispersion",
+                "0.1",
+                "--exposure-column",
+                "exposure",
+                "--nb-test",
+                "quasi-likelihood",
+                "--out",
+                "-",
+            ])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let output = run(&[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result = String::from_utf8(output.stdout).unwrap();
+    let mut rows = result.lines().skip(1);
+    let fit: Vec<_> = rows.next().unwrap().split('\t').collect();
+    let boundary: Vec<_> = rows.next().unwrap().split('\t').collect();
+    assert_eq!(fit[0], "sparse");
+    assert_eq!(fit[6], "converged");
+    // MASS NB2 with a donor fixed intercept and fixed dispersion 0.1.
+    // Donor d0 has two zeros and d1 has a single zero that remains in the fit.
+    let expected = [
+        (1, 2.726_160_938_378_781),
+        (3, 16.786_581_220_703_283),
+        (4, 0.001_541_425_150_383_802),
+        (5, 0.004_624_275_451_151_406),
+        (9, 1.011_198_426_488_074),
+        (10, 12.0),
+    ];
+    for (index, expected) in expected {
+        let actual = fit[index].parse::<f64>().unwrap();
+        assert!(
+            (actual - expected).abs() < 1e-7,
+            "{index}: {actual} vs {expected}"
+        );
+    }
+    assert_eq!(boundary[0], "boundary");
+    assert_eq!(boundary[4], "NA");
+    assert_eq!(boundary[6], "boundary-all-zero-condition");
+
+    // Globally z and condition are independent. After excluding d0, z encodes
+    // the condition and the target contrast no longer has a unique estimate.
+    let aliased = run(&["--covariate", "z"]);
+    assert!(
+        aliased.status.success(),
+        "{}",
+        String::from_utf8_lossy(&aliased.stderr)
+    );
+    let aliased = String::from_utf8(aliased.stdout).unwrap();
+    let fit: Vec<_> = aliased.lines().nth(1).unwrap().split('\t').collect();
+    assert_eq!(fit[0], "sparse");
+    assert_eq!(fit[4], "NA");
+    assert_eq!(fit[6], "nonestimable-contrast");
+    assert_eq!(fit[10], "NA");
+}
