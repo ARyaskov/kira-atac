@@ -20,6 +20,7 @@ pub mod external_sort;
 pub mod fragment;
 pub mod gene_activity;
 mod hardware;
+pub mod interchange;
 pub mod matrix;
 pub mod motifs;
 pub mod multi_sample;

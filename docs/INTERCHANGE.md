@@ -1,0 +1,94 @@
+# ATAC matrix exchange
+
+`interchange` converts between a KIRA Peaks MEX bundle and one external
+format. The input MEX contains raw integer counts with a peak row axis and
+barcode column axis. Output paths must be new.
+
+## Standalone sparse formats
+
+`matrix-market` and `npz` use the published `kira-matrix-io` codecs through
+`kira-matrix`. They retain the features-by-barcodes orientation and exact
+unsigned counts. NPZ uses SciPy's sparse format. Matrix Market uses the
+general coordinate integer field, with gzip output when the filename ends
+in `.gz`.
+
+```sh
+kira-atac interchange --from kira-mex --to npz --input peaks.mex --out peaks.npz
+kira-atac interchange --from npz --to kira-mex --input peaks.npz \
+  --features ordered_peaks.bed --barcodes ordered_barcodes.tsv --out restored.mex
+```
+
+Standalone imports require original-order feature intervals (including
+IDs in BED column four) and a one-barcode-per-line file. Either sidecar
+can be gzipped. Standalone files hold only the numeric array. Imported
+standalone MEX records unknown count provenance. Preserve the original
+sidecars and matrix manifest for provenance-sensitive analyses.
+
+## AnnData H5AD and Zarr
+
+Supply an existing Python environment with AnnData, NumPy, SciPy, pandas,
+h5py and Zarr through `--python`. Tested versions are AnnData 0.14.0,
+SciPy 1.18.1, h5py 3.16.0 and Zarr 3.5.0. The Rust binary embeds the
+adapter. Matrix data and ordered axes cross into the adapter through
+temporary NPZ and JSON in the destination filesystem.
+
+```sh
+kira-atac interchange --from kira-mex --to h5ad --input peaks.mex \
+  --tfidf normalized.mex --obs qc/cells.tsv --lsi lsi --out dataset.h5ad
+kira-atac interchange --from h5ad --to kira-mex --input dataset.h5ad --out counts.mex
+```
+
+| AnnData location | Content |
+| --- | --- |
+| `X` | TF-IDF if supplied, otherwise counts |
+| `layers/counts` | Observations-by-peaks CSR with unsigned 64-bit counts |
+| `layers/tfidf` | Optional normalized values from the same ordered axes and count provenance |
+| `obs` | Barcode index with optional keyed sample and QC columns |
+| `var` | Peak ID index with `contig`, `start`, `end` and `feature_type` |
+| `obsm/X_lsi` | Optional embeddings, joined by barcode |
+| `varm/LSI` | Optional loadings, joined by peak ID |
+| `uns/kira_atac_counts` | Raw-count manifest JSON string when supplied |
+| `uns/kira_atac_tfidf` and `uns/kira_atac_tfidf_parameters` | Optional normalization manifest and fitted parameters |
+
+QC columns from TSV are stored as strings. BED coordinates are zero-based
+and half-open. Observations and variables preserve input order. KIRA
+axis hashes guard metadata on count import. AnnData import extracts the
+raw `counts` layer and selects Peaks when feature types are present.
+Use `--use-x` only for an independently identified raw integer `X`.
+The adapter rejects float counts. AnnData import requires numeric bounds
+and contigs in `var` or explicit Peaks feature types with
+`contig:start-end` feature IDs. The returned MEX is the raw ATAC counts
+bundle. Keep the source AnnData for its other layers, assays or annotations.
+
+## 10x feature-barcode HDF5
+
+Use `--from 10x-h5` to import the Peaks rows of a modern 10x HDF5
+matrix while retaining its entire barcode axis, including RNA-only
+barcodes with empty ATAC columns in ARC. Peak IDs provide the half-open
+coordinates. Import does not change the supplied matrix values.
+
+Export `--to 10x-h5` writes the CSC `matrix` group with `Peaks` feature
+types. It requires provenance identifying unweighted insertion counts,
+a reference label, `contig:start-end` peak IDs, and values and sparse
+indices supported by the 10x unsigned 32-bit fields. KIRA provenance is
+an additional group attribute consumed on re-import.
+
+## Resource limits
+
+Default conversion limits are ten million entries and ten million
+observations or features per axis. Raise `--max-entries` and
+`--max-axis` for a larger working set. NPZ additionally inherits
+`kira-matrix-io` archive and decompression limits. AnnData exchange
+materializes the requested sparse matrix and its two axes. It is suited
+to the available working memory. H5AD and Zarr preserve barcodes without counts as empty observations.
+
+[AnnData file format](https://anndata.scverse.org/en/stable/fileformat-prose.html)
+and [10x HDF5 feature-barcode specification](https://www.10xgenomics.com/support/software/cell-ranger-arc/latest/analysis/outputs/outputs-h5-matrices).
+
+Run the separate consumer check with the same AnnData environment.
+The result verifies serialized layers and names using AnnData, SciPy
+and h5py, including adjacent integers above the exact binary64 range.
+
+```sh
+python scripts/check_interchange.py target/debug/kira-atac
+```

@@ -384,7 +384,11 @@ struct MexData<T> {
     values: Vec<T>,
 }
 
-fn read_mex_values<T: kira_scio::Scalar>(dir: &Path, field: &str) -> Result<MexData<T>> {
+fn read_mex_values<T: kira_scio::Scalar>(
+    dir: &Path,
+    field: &str,
+    limits: kira_scio::ReadLimits,
+) -> Result<MexData<T>> {
     let path = dir.join("matrix.mtx.gz");
     let expected = format!("%%MatrixMarket matrix coordinate {field} general");
     if buffered_input(File::open(&path)?)?
@@ -399,6 +403,8 @@ fn read_mex_values<T: kira_scio::Scalar>(dir: &Path, field: &str) -> Result<MexD
         )));
     }
     let input = kira_scio::Reader::new(path)
+        .with_limits(limits)
+        .with_ensembl_stripping(false)
         .require_feature_types(true)
         .with_qc(kira_scio::QcOptions::sums_only())
         .read_typed::<T>()
@@ -438,7 +444,14 @@ fn read_mex_values<T: kira_scio::Scalar>(dir: &Path, field: &str) -> Result<MexD
 
 /// Read a peak MEX bundle with integer Matrix Market, feature IDs and BED.
 pub fn read_mex(dir: &Path) -> Result<AccessibilityMatrix> {
-    let data = read_mex_values::<u64>(dir, "integer")?;
+    read_mex_limited(dir, Default::default())
+}
+
+pub(crate) fn read_mex_limited(
+    dir: &Path,
+    limits: kira_scio::ReadLimits,
+) -> Result<AccessibilityMatrix> {
+    let data = read_mex_values::<u64>(dir, "integer", limits)?;
     let mut matrix = AccessibilityMatrix::from_compact(
         data.features,
         data.barcodes,
@@ -453,7 +466,14 @@ pub fn read_mex(dir: &Path) -> Result<AccessibilityMatrix> {
 
 /// Read a real-valued normalized MEX bundle. Its parameter table is optional.
 pub fn read_normalized_mex(dir: &Path) -> Result<NormalizedMatrix> {
-    let data = read_mex_values::<f64>(dir, "real")?;
+    read_normalized_mex_limited(dir, Default::default())
+}
+
+pub(crate) fn read_normalized_mex_limited(
+    dir: &Path,
+    limits: kira_scio::ReadLimits,
+) -> Result<NormalizedMatrix> {
+    let data = read_mex_values::<f64>(dir, "real", limits)?;
     validate_labels(&data.features, &data.barcodes)?;
     let parameters = match File::open(dir.join("tfidf_parameters.tsv")) {
         Ok(file) => {

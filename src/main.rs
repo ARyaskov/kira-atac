@@ -275,6 +275,8 @@ enum Command {
         #[arg(long, conflicts_with_all = ["method", "scale"])]
         idf: Option<PathBuf>,
     },
+    /// Convert annotated ATAC layers and sparse exchange formats.
+    Interchange(Box<kira_atac::interchange::Interchange>),
     /// Fit a portable LSI model from reference counts.
     FitLsi {
         #[arg(long)]
@@ -1518,6 +1520,7 @@ fn run(command: Command) -> Result<()> {
             };
             normalized.write_mex(&out)?;
         }
+        Command::Interchange(options) => kira_atac::interchange::convert(*options)?,
         Command::FitLsi {
             input,
             model,
