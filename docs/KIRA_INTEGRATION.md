@@ -16,7 +16,8 @@ where available. Only the packages marked below are linked as KIRA dependencies.
 | [kira-ls-aligner](https://github.com/ARyaskov/kira-ls-aligner/commit/a5d84356231e7f6f04023f562936d6fcf8d7dbdd) | `a5d84356231e` | 0.9.0 | Alignment and reference indexing modules are candidates for a future explicitly validated FASTQ workflow. |
 | [kira-bio-tools](https://github.com/ARyaskov/kira-bio-tools/commit/5726aa313d1027cbb3afa4eac267b69b87a74f49) | `5726aa313d10` | 0.11.0 | Alignment, reference and BGZF modules overlap lower-layer tools. Prefer their focused crates at boundaries that provide the required public API. |
 | [kira-qc](https://github.com/ARyaskov/kira-qc/commit/4b9faf768905f8a35ff32c01c8e1b066361ae181) | `4b9faf768905` | 0.4.0 | FASTQ and FastQC-compatible metrics are suited to raw reads. The fragment QC metrics here operate on ATAC fragment rows. |
-| [kira-scio](https://github.com/ARyaskov/kira-scio/commit/685992afe445a5a659cb4d3bbfaaa40597adfe5e) | `685992afe445` | 0.3.0 | `Reader`, `ReaderOptions` and `FeatureTypeFilter` expose sparse import. MEX/HDF5/H5AD semantics should be checked against a Peaks assay before hooking up an adapter. |
+| [kira-scio](https://crates.io/crates/kira-scio/0.4.1) | published | 0.4.1 | Typed Peaks MEX import with strict ingestion reports and u64 or f64 data. |
+| [kira-matrix](https://crates.io/crates/kira-matrix/0.1.0) | published | 0.1.0 | Validated CSC, five TF-IDF profiles, lazy LSI and sparse truncated SVD. |
 | [kira-shared-sc-cache](https://github.com/ARyaskov/kira-shared-sc-cache/commit/e2ad2d043438e695484c3626bd2311f9c7fc5230) | `e2ad2d043438` | 0.3.0 | Expression and organelle binary layouts use their own modality contracts. An accessibility layer needs explicit integer counts, coordinate feature metadata and distinct normalization provenance. |
 | [kira-scg](https://github.com/ARyaskov/kira-scg/commit/3b7c934590958acc74d05f096b292464267be9c5) | `3b7c93459095` | 0.2.0 | `Dataset::new_integer` and feature typing preserve raw integer sidecars. RNA normalization, HVG, and gene-centered APIs need a modality-neutral boundary before use. |
 | [kira-biodata-manager](https://github.com/ARyaskov/kira-biodata-manager/commit/47c66da226d6c81c33ad04315f6e6ab753b65c9d) | `47c66da226d6` | 0.4.0 | Bundle and assay catalog APIs are candidates for pinned reference and dataset acquisition with checksums and licenses. |
@@ -26,7 +27,8 @@ where available. Only the packages marked below are linked as KIRA dependencies.
 
 ## Dependency versions and direction
 
-`kira-atac` links `kira-bam 0.6.0` and `kira-simd 0.1.0` on x86_64.
+`kira-atac` links `kira-matrix 0.1.0`, `kira-scio 0.4.1` and `kira-bam`.
+On x86_64 it also links `kira-simd 0.1.0`.
 The direct `noodles-sam 0.93.0` compatibility pin shares the exact SAM
 types used by `kira-bam 0.6.0`. `Cargo.lock` records resolved versions.
 

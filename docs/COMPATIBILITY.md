@@ -34,7 +34,10 @@ at the same base for a length-one fragment. Coordinates marked `unknown`
 or `raw-alignment` are rejected for insertion-based matrices and coverage.
 [Cell Ranger ATAC 2.2 fragment format](https://www.10xgenomics.com/support/software/cell-ranger-atac/2.2/analysis/outputs/fragments-file)
 
-Genome-sizes input can enforce contig bounds. Contig names are literal and
+Supplying genome sizes stores the dictionary digest in [KATAC v2](KATAC_FORMAT.md).
+The optional reference FASTA adds a sequence digest. Supply explicit
+`--contig-aliases` for BED/TSS annotations that use different contig names.
+Genome-sizes input also enforces contig bounds. Contig names are literal and
 matching names do not guarantee matching reference assemblies. Reference
 identity labels are user-provided. KREF access and automatic alias resolution
 are pending upstream integration.
@@ -54,7 +57,7 @@ format support and reference validation status.
 | `qc`, `filter-cells` | Per-cell and library TSV, length histogram, optional aggregate TSS profile, JSON summary and HTML report. Cell filtering uses a minimum input-row count |
 | `matrix`, `select-features` | Peak/custom BED or fixed-width genome tiles. Matrix Market or gzip Peaks MEX with aligned `peaks.bed`. Feature selection exports a named report |
 | `coverage`, `unify-peaks` | Sparse positive bedGraph depth and merged BED regions |
-| `call-peaks`, `consensus-peaks` | Native fixed-bin insertion peak calls and distinct-sample overlap consensus. Output starts with BED4 followed by method-specific fields |
+| `call-peaks`, `consensus-peaks` | Global or masked multiscale insertion peak calls and distinct-sample overlap consensus. Output starts with BED4 followed by method-specific fields |
 | `annotate-peaks` | Gene body and promoter overlap plus nearest strand-oriented TSS distances, with ties |
 | `gene-activity` | BED6 gene body, upstream promoter or their union. Output is Matrix Market with gene regions and barcode sidecars |
 | `tfidf`, `lsi` | KIRA Peaks MEX to real Matrix Market with named axes and fitted TF-IDF parameters, then TSV embeddings, loadings, singular values and diagnostics |
@@ -101,11 +104,33 @@ unique strand-aware sites. Signal unavailable from the selected inputs or
 zero denominator is written as `NA`. Mitochondrial aliases are specified
 by the caller.
 
+## ATAC matrix metadata
+
+A KIRA bundle contains `matrix.mtx.gz`, `barcodes.tsv.gz`, `features.tsv.gz`,
+`peaks.bed` and `matrix_metadata.json`. The JSON schema version is 1.
+Fields include the producer, matrix state, orientation, half-open coordinates,
+ordered feature and column SHA-256 digests and an optional parameter-file
+digest. The feature digest includes IDs, contigs and both interval bounds.
+The digests detect inconsistent sidecars. They do not authenticate the
+source or validate the original biological assignments.
+
+Count provenance records counting strategy, read support weighting, Tn5
+state, source sample and library identifiers, reference label and available
+reference digests. `--deduplication` declares upstream processing as
+`collapsed`, `uncollapsed` or `unknown` (default). It never changes rows.
+Merging checks these fields, permits reordered features by ID and requires
+matching coordinates. Source names remain separate from merge namespaces.
+Pseudobulk changes the column type and retains original source provenance.
+Legacy imports without verified metadata require `--allow-legacy` for
+merge, pseudobulk and differential analysis. Mixed verified and missing
+provenance fails even with that flag. Unknown declarations and unverified
+assembly labels still need independent checks.
+
 ## External-tool validation
 
-The four Signac TF-IDF profiles use formulas checked against Signac 1.17.1
-source and independent algebraic values. Running Signac itself for
-differential validation remains pending. Native QC, region activity and
+The pinned Signac 1.17.1 TF-IDF function ran in R against all four
+profiles on the atac_small peak counts. [Numerical checks](STATISTICS.md)
+cover singular values, oriented axes, residuals and projectors. Native QC, region activity and
 counting methods use their definitions above. The public PBMC subset matched
 SnapATAC2 2.10.0 for unweighted insertion counting by named peak and barcode.
 ArchR Arrow, Loupe, Cell Ranger pipeline and SnapATAC2 binary interchange
@@ -114,7 +139,7 @@ distinction and names were also exercised with SciPy. Additional readers for Cel
 require independent validation.
 
 FASTQ, 10x HDF5, H5AD, BigWig, TBI/CSI, GTF/GFF3, KREF, MACS3, motif
-scanning, chromVAR deviations, combined RNA/ATAC object integration, automated
-cell calling and multi-library fragment merging are
+scanning, chromVAR deviations, combined RNA/ATAC object integration, de novo multiplet
+classification and multi-library fragment merging are
 outside the current command set. Unrecognized commands, flags and output
 formats fail explicitly.

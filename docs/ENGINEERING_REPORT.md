@@ -1,4 +1,11 @@
-# Engineering report
+# Engineering report for the original baseline
+
+This report describes the implementation and benchmarks through commit
+`c737f45`. For the subsequent changes, see [current compatibility](COMPATIBILITY.md),
+[reference identity](KATAC_FORMAT.md), [cell calling](CELL_CALLING.md),
+[peak validation](PEAK_VALIDATION.md), [numerical methods](STATISTICS.md)
+and [replicate-aware analysis](DIFFERENTIAL.md). Historical timings and
+resource measurements below apply to the earlier implementation.
 
 ## Implementation and data flow
 

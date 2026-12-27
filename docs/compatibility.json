@@ -49,6 +49,11 @@
       "validation": "independent binary fixture and public queries"
     },
     {
+      "name": "KATAC v2",
+      "direction": "both",
+      "validation": "genome dictionary and optional FASTA digests verified by CLI regression"
+    },
+    {
       "name": "BED",
       "direction": "both",
       "validation": "coordinate columns and explicit BED6 annotation"
@@ -84,8 +89,8 @@
       "tool": "Signac",
       "version": "1.17.1",
       "operation": "TF-IDF methods 1 to 4",
-      "evidence": "pinned source formulas and independent numeric fixtures",
-      "differential_executable": false
+      "evidence": "RunTFIDF.default evaluated with R on atac_small counts",
+      "differential_executable": true
     },
     {
       "tool": "Cell Ranger ATAC",
@@ -100,6 +105,13 @@
       "operation": "unweighted insertion peak matrix from paired fragments",
       "evidence": "812433-row public 10x BGZF subset with 2329 independently checked named MEX entries",
       "differential_executable": true
+    },
+    {
+      "tool": "MACS3",
+      "version": "3.1.0",
+      "operation": "paired FRAG peak concordance",
+      "evidence": "one partial chr1 library, 484 barcodes, distinct null models",
+      "differential_executable": true
     }
   ],
   "unsupported": [
@@ -112,29 +124,42 @@
     "MACS3",
     "de novo motif scanning",
     "chromVAR deviations",
-    "automated cell calling",
     "cell multiplet calling",
     "multi-library cache merging",
     "combined RNA and ATAC objects",
-    "ArchR Arrow files",
-    "batch-aware differential models"
+    "ArchR Arrow files"
   ],
   "commands": {
     "run": {
       "description": "Import, quality-control, filter and analyze a single fragment library",
       "options": [
+        "--background-barcodes",
         "--blacklist",
+        "--cell-barcodes",
+        "--cell-call-max-q",
+        "--contig-aliases",
         "--coordinates",
         "--counting",
+        "--deduplication",
+        "--doublet-barcodes",
+        "--exclude-doublets",
+        "--flag-doublets-above-fragments",
         "--fragments",
         "--help",
         "--library",
         "--lsi-components",
+        "--max-blacklist-fraction",
+        "--max-mitochondrial-fraction",
+        "--max-nucleosome-signal",
         "--min-fragments",
+        "--min-frip",
+        "--min-insertion-frip",
         "--min-tss-enrichment",
+        "--mitochondrial-contigs",
         "--out",
         "--peaks",
         "--reference",
+        "--reference-fasta",
         "--sample",
         "--sizes",
         "--tfidf",
@@ -158,6 +183,7 @@
         "--library",
         "--output",
         "--reference",
+        "--reference-fasta",
         "--sample",
         "--sizes"
       ]
@@ -244,7 +270,7 @@
         "--min-mapq",
         "--output",
         "--reference-fasta",
-        "--tn"
+        "--tn5-shift"
       ]
     },
     "coverage": {
@@ -267,15 +293,20 @@
       ]
     },
     "call-peaks": {
-      "description": "Call enriched fixed-width insertion windows from a KATAC cache",
+      "description": "Call enriched insertion windows using global or local background",
       "options": [
+        "--background-radius",
+        "--barcodes",
         "--bin-size",
+        "--blacklist",
         "--help",
         "--input",
         "--max-q",
+        "--method",
         "--min-insertions",
         "--out",
-        "--sizes"
+        "--sizes",
+        "--unmappable"
       ]
     },
     "consensus-peaks": {
@@ -323,6 +354,7 @@
       "description": "Calculate per-cell fragment quality metrics from a KATAC cache",
       "options": [
         "--blacklist",
+        "--contig-aliases",
         "--help",
         "--input",
         "--mitochondrial-contigs",
@@ -366,15 +398,19 @@
       ]
     },
     "lsi": {
-      "description": "Compute sparse latent semantic indexing from a normalized matrix",
+      "description": "Compute LSI from normalized MEX or directly from raw counts",
       "options": [
+        "--allow-unconverged",
         "--components",
+        "--counts",
         "--help",
         "--input",
         "--max-iterations",
         "--memory-limit",
+        "--method",
         "--out",
         "--oversampling",
+        "--scale",
         "--seed",
         "--tolerance"
       ]
@@ -392,6 +428,7 @@
     "merge-matrices": {
       "description": "Concatenate same-reference matrices with sample-scoped cell identities",
       "options": [
+        "--allow-legacy",
         "--help",
         "--input",
         "--out"
@@ -400,6 +437,7 @@
     "pseudobulk": {
       "description": "Sum raw counts by independent sample and optional metadata strata",
       "options": [
+        "--allow-legacy",
         "--group-by",
         "--help",
         "--input",
@@ -409,23 +447,38 @@
       ]
     },
     "differential": {
-      "description": "Compare two conditions using one pseudobulk column per independent sample",
+      "description": "Compare conditions in a pseudobulk stratum with a sample-level design",
       "options": [
+        "--allow-legacy",
+        "--batch-column",
         "--contrast",
+        "--counts-out",
+        "--covariate",
+        "--design-out",
+        "--dispersion",
+        "--donor-column",
+        "--exposure-column",
         "--help",
         "--input",
         "--metadata",
+        "--method",
+        "--min-nonzero-samples",
         "--min-replicates",
+        "--min-total-count",
         "--out",
+        "--paired",
         "--permutations",
-        "--seed"
+        "--seed",
+        "--stratum"
       ]
     },
     "matrix": {
       "description": "Construct a sparse features-by-cells matrix from a KATAC cache",
       "options": [
         "--bin-size",
+        "--contig-aliases",
         "--counting",
+        "--deduplication",
         "--features",
         "--format",
         "--help",

@@ -23,14 +23,28 @@ Normalized output uses real-valued Matrix Market in a separate directory.
 
 ## LSI
 
-The uncentered matrix is represented as CSC. A seeded orthogonal block
-iteration uses sparse multiplies by the matrix and its transpose. It solves a
-small projected symmetric problem, reports residuals and canonicalizes signs.
-Embeddings are right singular vectors scaled by the singular values.
-Feature loadings are left singular vectors. Components with close or equal
-singular values should be compared by subspace. No depth-based component is
-automatically excluded. The numerical workspace limit excludes the input
-CSC matrix.
+The features-by-cells CSC is viewed as cells-by-features CSR without
+copying entries. For this transpose, `kira-matrix` returns cell embeddings
+U times the singular values and feature loadings V. The largest absolute
+loading fixes each component sign. The input is uncentered. The default
+seed is 0 and tolerance is 1e-8. Diagnostics report convergence, relative
+residuals, orthogonality, seed and tolerance. The first convergence check
+counts as one iteration. The workspace limit applies to the solver,
+excluding input, label storage and conversion of the returned panels.
+
+Raw-count LSI applies TF-IDF lazily and reports Pearson correlations with
+total column counts, leaving constant-depth results undefined. Components
+are never discarded by depth. Normalized MEX supports factorization
+without refitting the supplied normalization.
+
+Run `scripts/verify_science.py --binary PATH --matrix COUNTS --signac-source R_FILE`
+with the original atac_small peaks assay and Signac preprocessing.R.
+On 323 features by 100 barcodes with 4,269 stored counts, the largest
+absolute error across the four R profiles was 3.56e-15 or less. Three
+rank-four LSI comparisons against NumPy had relative singular value
+errors below 1.3e-15 and projector errors below 1.1e-10. Labels and
+intervals in this numerical check were synthetic. This verifies the
+algebra on the tested counts, independent of biological interpretation.
 
 ## Pseudobulk and differential accessibility
 
@@ -39,7 +53,7 @@ strata. Every group records its sample and cell count. Differential analysis
 requires one pseudobulk column per independent biological sample in one
 stratum and at least two samples in each of two groups by default.
 
-Each feature is transformed per sample as `log2(1 + 1e6 * count / depth)`.
+In permutation mode each feature is transformed per sample as `log2(1 + 1e6 * count / depth)`.
 Depth is the sum of the supplied tested counts in that sample. The effect is
 the difference of group means on this scale. The two-sided p-value compares
 the absolute effect with those from label permutations. Enumerate all
@@ -48,9 +62,9 @@ uniform draws and the plus-one correction. Adjust across tested features
 with Benjamini–Hochberg.
 
 The null assumes exchangeable independent samples. Total-count scaling is
-compositional, and a zero-depth sample is an error. The model has no batch
-design, pairing, dispersion estimation or covariates. It has synthetic
-exact-enumeration validation. [Permutation p-values](https://pubmed.ncbi.nlm.nih.gov/21044043/),
+compositional, and a zero-depth sample is an error. The alternate
+[negative binomial model](DIFFERENTIAL.md) supports paired donors,
+batch terms, quantitative covariates and regularized dispersion estimates. [Permutation p-values](https://pubmed.ncbi.nlm.nih.gov/21044043/),
 [Benjamini–Hochberg procedure](https://doi.org/10.1111/j.2517-6161.1995.tb02031.x)
 
 ## Fixed-bin peaks and consensus
@@ -61,7 +75,10 @@ conservative one-sided conditional binomial bounds for each endpoint class
 and combines them with Bonferroni correction. BH covers all fixed bins
 including empty and below-threshold bins. Output records are significant
 occupied bins with count, p-value and q-value. Local background,
-mappability, sequence bias and summits are outside this model.
+mappability, sequence bias and summits are outside the fixed-bin model.
+The [local method](PEAKS.md) includes multiscale backgrounds, excluded
+bases and summits. See [peak validation](PEAK_VALIDATION.md) for the
+comparison with MACS3, Cell Ranger and split barcode sets.
 
 Consensus sweeps BED intervals from distinct biological samples. At a base
 each sample contributes at most one vote, even if its peaks overlap or
