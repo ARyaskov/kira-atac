@@ -52,6 +52,8 @@ enum Command {
     /// Import a single sample and library into an indexed KATAC cache.
     ImportFragments {
         #[command(flatten)]
+        stream: StreamOptions,
+        #[command(flatten)]
         files: Files,
         #[arg(long)]
         sample: String,
@@ -393,6 +395,8 @@ enum Command {
 
 #[derive(Args)]
 struct RunFiles {
+    #[command(flatten)]
+    stream: StreamOptions,
     #[arg(long, value_enum, default_value = "unknown")]
     deduplication: Deduplication,
     #[arg(long)]
@@ -528,8 +532,43 @@ fn output(path: &Path, write_data: impl FnOnce(&mut dyn Write) -> Result<()>) ->
     Ok(())
 }
 
-fn owned_records(path: &Path) -> Result<Vec<Fragment>> {
-    records(path)?.collect()
+#[derive(Args)]
+struct StreamOptions {
+    /// Budget in bytes for each external sort run.
+    #[arg(long,default_value_t=64*1024*1024)]
+    sort_memory: usize,
+    /// Require full cache order including strand and support tie breaks.
+    #[arg(long)]
+    sorted: bool,
+}
+impl StreamOptions {
+    fn import(
+        &self,
+        path: &Path,
+        source: &Path,
+        meta: &CacheMetadata,
+        sizes: Option<&[(String, u64)]>,
+        identity: Option<&Identity>,
+    ) -> Result<()> {
+        let lengths = sizes.map(|s| {
+            s.iter()
+                .map(|(c, n)| (c.as_str(), *n))
+                .collect::<std::collections::HashMap<_, _>>()
+        });
+        let stream = records(source)?.map(|item| {
+            let f = item?;
+            if let Some(lengths) = &lengths
+                && lengths.get(f.contig.as_str()).is_none_or(|&n| f.end > n)
+            {
+                return Err(invalid(format!(
+                    "fragment {}:{}-{} outside genome sizes",
+                    f.contig, f.start, f.end
+                )));
+            }
+            Ok(f)
+        });
+        Cache::write_stream(path, meta, stream, identity, self.sort_memory, self.sorted)
+    }
 }
 
 fn write_fragments(path: &Path, fragments: impl IntoIterator<Item = Fragment>) -> Result<()> {
@@ -826,9 +865,13 @@ fn run_workflow(options: RunFiles) -> Result<()> {
     write_directory(&options.out, |root| {
         let cache_path = root.join("fragments.katac");
         {
-            let fragments = owned_records(&options.fragments)?;
-            validate_bounds(fragments.iter().map(FragmentRef::from), &sizes)?;
-            Cache::write_identified(&cache_path, &metadata, &fragments, Some(&identity))?;
+            options.stream.import(
+                &cache_path,
+                &options.fragments,
+                &metadata,
+                Some(&sizes),
+                Some(&identity),
+            )?;
         }
         let cache = Cache::open(&cache_path)?;
         check_regions(&cache, &peaks, "peaks")?;
@@ -939,6 +982,7 @@ fn run(command: Command) -> Result<()> {
             println!("valid fragment rows\t{count}");
         }
         Command::ImportFragments {
+            stream,
             files,
             sample,
             library,
@@ -947,24 +991,23 @@ fn run(command: Command) -> Result<()> {
             sizes,
             coordinates,
         } => {
-            let fragments = owned_records(&files.input)?;
+            let sizes = sizes
+                .map(|p| matrix::read_genome_sizes(input(&p)?))
+                .transpose()?;
             let identity = sizes
                 .as_ref()
-                .map(|path| {
-                    let sizes = matrix::read_genome_sizes(input(path)?)?;
-                    validate_bounds(fragments.iter().map(FragmentRef::from), &sizes)?;
-                    identify(&sizes, reference_fasta.as_deref())
-                })
+                .map(|s| identify(s, reference_fasta.as_deref()))
                 .transpose()?;
-            Cache::write_identified(
-                files.output,
+            stream.import(
+                &files.output,
+                &files.input,
                 &CacheMetadata {
                     sample,
                     library,
                     reference,
                     coordinate_state: coordinates,
                 },
-                &fragments,
+                sizes.as_deref(),
                 identity.as_ref(),
             )?;
         }

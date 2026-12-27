@@ -31,6 +31,29 @@ pub fn write_sorted(
     scratch_parent: Option<&Path>,
     collapse: bool,
 ) -> Result<()> {
+    write_sorted_counted(records, writer, run_bytes, scratch_parent, collapse).map(|_| ())
+}
+
+/// Sort fragments and return the number of rows written.
+pub fn write_sorted_counted(
+    records: impl IntoIterator<Item = Result<Fragment>>,
+    writer: impl Write,
+    run_bytes: usize,
+    scratch_parent: Option<&Path>,
+    collapse: bool,
+) -> Result<u64> {
+    with_sorted(records, run_bytes, scratch_parent, |sorted| {
+        write_fragments(sorted, writer, collapse)
+    })
+}
+
+/// Supply the sorted stream directly to a consumer while scratch runs exist.
+pub(crate) fn with_sorted<T>(
+    records: impl IntoIterator<Item = Result<Fragment>>,
+    run_bytes: usize,
+    scratch_parent: Option<&Path>,
+    consume: impl FnOnce(&mut dyn Iterator<Item = Result<Fragment>>) -> Result<T>,
+) -> Result<T> {
     if run_bytes == 0 {
         return Err(Error::Invalid(
             "fragment sort run size must be positive".into(),
@@ -62,7 +85,7 @@ pub fn write_sorted(
 
     let Some(scratch) = scratch else {
         sort(&mut chunk);
-        return write_fragments(chunk.into_iter().map(Ok), writer, collapse);
+        return consume(&mut chunk.into_iter().map(Ok));
     };
     let directory = scratch.path();
     run_count = spill(&mut chunk, directory, run_count)?;
@@ -86,8 +109,8 @@ pub fn write_sorted(
         run_count = run_count.div_ceil(FAN_IN);
         pass += 1;
     }
-    let final_runs = MergeRuns::open((0..run_count).map(|run| run_path(directory, pass, run)))?;
-    write_fragments(final_runs, writer, collapse)
+    let mut final_runs = MergeRuns::open((0..run_count).map(|run| run_path(directory, pass, run)))?;
+    consume(&mut final_runs)
 }
 
 fn create_scratch(parent: Option<&Path>) -> Result<TempDir> {
@@ -271,7 +294,8 @@ fn write_fragments(
     records: impl Iterator<Item = Result<Fragment>>,
     mut writer: impl Write,
     collapse: bool,
-) -> Result<()> {
+) -> Result<u64> {
+    let mut written = 0;
     if collapse {
         let mut current: Option<Fragment> = None;
         for record in records {
@@ -290,18 +314,21 @@ fn write_fragments(
             }
             if let Some(previous) = current.replace(record) {
                 previous.write_tsv(&mut writer)?;
+                written += 1;
             }
         }
         if let Some(previous) = current {
             previous.write_tsv(&mut writer)?;
+            written += 1;
         }
     } else {
         for record in records {
             record?.write_tsv(&mut writer)?;
+            written += 1;
         }
     }
     writer.flush()?;
-    Ok(())
+    Ok(written)
 }
 
 #[cfg(test)]

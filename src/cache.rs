@@ -1,5 +1,7 @@
 //! Versioned, indexed storage for a single sample and sequencing library.
 
+mod stream;
+
 use crate::{
     Error, Result,
     fragment::{CoordinateState, Fragment, Strand, valid_identifier},
@@ -138,6 +140,49 @@ impl Cache {
         Self::write_impl(path.as_ref(), metadata, fragments, false, identity)
     }
 
+    /// Publish a cache from a bounded stream without replacing an existing file.
+    ///
+    /// The sort budget bounds run and posting buffers. Distinct contig and
+    /// barcode dictionaries remain in memory. If sorted, the input must be
+    /// ordered by contig, start, end, barcode, strand and support.
+    pub fn write_stream(
+        path: impl AsRef<Path>,
+        metadata: &CacheMetadata,
+        fragments: impl IntoIterator<Item = Result<Fragment>>,
+        identity: Option<&crate::reference::Identity>,
+        memory_bytes: usize,
+        sorted: bool,
+    ) -> Result<()> {
+        stream::write(
+            path.as_ref(),
+            metadata,
+            fragments,
+            identity,
+            memory_bytes,
+            sorted,
+        )
+    }
+
+    /// The barcode dictionary in numeric ID order.
+    pub fn barcode_names(&self) -> &[String] {
+        &self.barcodes
+    }
+
+    /// Fragments for one numeric barcode ID, in coordinate order.
+    ///
+    /// Unknown IDs yield an empty iterator.
+    pub fn by_cell_id(
+        &self,
+        id: usize,
+    ) -> impl ExactSizeIterator<Item = FragmentRef<'_>> + use<'_> {
+        let positions = if id < self.barcodes.len() {
+            self.postings_for(id)
+        } else {
+            0..0
+        };
+        positions.map(|posting| self.fragment(self.posting(posting)))
+    }
+
     pub fn identity(&self) -> Option<&crate::reference::Identity> {
         self.reference_identity.as_ref()
     }
@@ -220,11 +265,11 @@ impl Cache {
         &self,
         barcode: &str,
     ) -> impl ExactSizeIterator<Item = FragmentRef<'_>> + use<'_> {
-        let positions = self
+        let id = self
             .barcodes
             .binary_search_by(|name| name.as_str().cmp(barcode))
-            .map_or(0..0, |id| self.postings_for(id));
-        positions.map(|posting| self.fragment(self.posting(posting)))
+            .unwrap_or(self.barcodes.len());
+        self.by_cell_id(id)
     }
 
     fn postings_for(&self, barcode: usize) -> Range<usize> {
@@ -442,16 +487,7 @@ fn encode(
     fragments: &[Fragment],
     identity: Option<&crate::reference::Identity>,
 ) -> Result<()> {
-    let mut metadata_bytes = Vec::new();
-    for label in [&metadata.sample, &metadata.library, &metadata.reference] {
-        encode_label(&mut metadata_bytes, label)?;
-    }
-    if let Some(identity) = identity {
-        encode_label(&mut metadata_bytes, identity.sizes())?;
-        if let Some(sequence) = identity.sequence() {
-            encode_label(&mut metadata_bytes, sequence)?;
-        }
-    }
+    let metadata_bytes = encode_metadata(metadata, identity)?;
     let mut contigs = BTreeSet::new();
     let mut barcodes = BTreeSet::new();
     let mut sorted = Vec::with_capacity(fragments.len());
@@ -490,11 +526,11 @@ fn encode(
         checked_size(fragments.len(), 8)?,
     ];
     let mut writer = CrcWriter::new(writer);
-    let mut header = encode_header(metadata.coordinate_state, lengths)?;
-    if identity.is_some() {
-        header[8..10].copy_from_slice(&2_u16.to_le_bytes());
-    }
-    writer.write_all(&header)?;
+    writer.write_all(&versioned_header(
+        metadata.coordinate_state,
+        lengths,
+        identity.is_some(),
+    )?)?;
     for section in [&metadata_bytes, &contig_bytes, &barcode_bytes] {
         writer.write_all(section)?;
     }
@@ -536,6 +572,35 @@ fn encode(
     let checksum = writer.crc().sum();
     writer.into_inner().write_all(&checksum.to_le_bytes())?;
     Ok(())
+}
+
+fn encode_metadata(
+    metadata: &CacheMetadata,
+    identity: Option<&crate::reference::Identity>,
+) -> Result<Vec<u8>> {
+    let mut metadata_bytes = Vec::new();
+    for label in [&metadata.sample, &metadata.library, &metadata.reference] {
+        encode_label(&mut metadata_bytes, label)?;
+    }
+    if let Some(identity) = identity {
+        encode_label(&mut metadata_bytes, identity.sizes())?;
+        if let Some(sequence) = identity.sequence() {
+            encode_label(&mut metadata_bytes, sequence)?;
+        }
+    }
+    Ok(metadata_bytes)
+}
+
+fn versioned_header(
+    coordinates: CoordinateState,
+    lengths: [usize; SECTION_COUNT],
+    identified: bool,
+) -> Result<[u8; HEADER_SIZE]> {
+    let mut header = encode_header(coordinates, lengths)?;
+    if identified {
+        header[8..10].copy_from_slice(&2_u16.to_le_bytes());
+    }
+    Ok(header)
 }
 
 fn encode_header(
