@@ -341,6 +341,8 @@ enum Command {
     },
     /// Test motif presence enrichment in selected peaks against a peak universe.
     MotifEnrichment {
+        #[command(flatten)]
+        matching: motifs::Matching,
         /// File with one background peak identifier per line.
         #[arg(long)]
         background: PathBuf,
@@ -1604,6 +1606,7 @@ fn run(command: Command) -> Result<()> {
             write_directory(&out, |directory| write_lsi(directory, &result))?;
         }
         Command::MotifEnrichment {
+            matching,
             background,
             selected,
             occurrences,
@@ -1630,13 +1633,18 @@ fn run(command: Command) -> Result<()> {
                     motif_id: motif.to_owned(),
                 });
             }
-            let results = motifs::motif_enrichment(&background, &selected, &occurrences)?;
+            if let Some(path) = &matching.balance_out
+                && (path == &out || path.exists())
+            {
+                return Err(invalid("use a separate new balance output path"));
+            }
+            let analysis = motifs::analyze(&background, &selected, &occurrences, &matching)?;
             output(&out, |writer| {
                 writeln!(
                     writer,
                     "motif_id\tbackground_peaks\tselected_peaks\tbackground_with_motif\tselected_with_motif\tp_value\tq_value"
                 )?;
-                for result in results {
+                for result in &analysis.results {
                     writeln!(
                         writer,
                         "{}\t{}\t{}\t{}\t{}\t{}\t{}",
@@ -1651,6 +1659,9 @@ fn run(command: Command) -> Result<()> {
                 }
                 Ok(())
             })?;
+            if let Some(path) = &matching.balance_out {
+                output(path, |w| analysis.write_balance(w))?;
+            }
         }
         Command::MergeMatrices {
             allow_legacy,

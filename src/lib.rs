@@ -31,6 +31,7 @@ pub mod provenance;
 pub mod pseudobulk;
 pub mod qc;
 pub mod reference;
+mod resampling;
 
 pub use hardware::{Backend, Hardware};
 use std::{fmt, io};

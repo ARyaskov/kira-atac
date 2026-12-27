@@ -4,6 +4,10 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{Error, Result, matrix::valid_label};
 
+mod matching;
+
+pub use matching::{Matching, MotifAnalysis, analyze};
+
 /// One observed presence of a motif in one peak.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MotifOccurrence {
@@ -36,38 +40,12 @@ pub fn motif_enrichment(
     selected_peaks: &[String],
     occurrences: &[MotifOccurrence],
 ) -> Result<Vec<MotifEnrichment>> {
-    if background_peaks.is_empty() {
-        return Err(Error::Invalid("motif background is empty".into()));
-    }
-    let background = peak_ids(background_peaks, "background")?;
-    let selected = peak_ids(selected_peaks, "selection")?;
-    for peak in selected_peaks {
-        if !background.contains(peak.as_str()) {
-            return Err(Error::Invalid(format!(
-                "selected peak is outside the motif background: {peak}"
-            )));
-        }
-    }
-
-    let mut pairs = HashSet::new();
+    let (background, selected) = validated_universe(background_peaks, selected_peaks)?;
+    validate_occurrences(&background, occurrences)?;
     let mut counts = HashMap::<&str, (usize, usize)>::new();
     for occurrence in occurrences {
         let peak = occurrence.peak_id.as_str();
-        let motif = occurrence.motif_id.as_str();
-        if !valid_label(motif) {
-            return Err(Error::Invalid("invalid motif occurrence identifier".into()));
-        }
-        if !background.contains(peak) {
-            return Err(Error::Invalid(format!(
-                "motif occurrence peak is outside the background: {peak}"
-            )));
-        }
-        if !pairs.insert((peak, motif)) {
-            return Err(Error::Invalid(format!(
-                "duplicate motif occurrence for {peak} and {motif}"
-            )));
-        }
-        let (background_hits, selected_hits) = counts.entry(motif).or_default();
+        let (background_hits, selected_hits) = counts.entry(&occurrence.motif_id).or_default();
         *background_hits += 1;
         *selected_hits += usize::from(selected.contains(peak));
     }
@@ -91,6 +69,53 @@ pub fn motif_enrichment(
             },
         )
         .collect();
+    adjust_bh(&mut result);
+    Ok(result)
+}
+
+fn validated_universe<'a>(
+    background_peaks: &'a [String],
+    selected_peaks: &'a [String],
+) -> Result<(HashSet<&'a str>, HashSet<&'a str>)> {
+    if background_peaks.is_empty() {
+        return Err(Error::Invalid("motif background is empty".into()));
+    }
+    let background = peak_ids(background_peaks, "background")?;
+    let selected = peak_ids(selected_peaks, "selection")?;
+    for peak in selected_peaks {
+        if !background.contains(peak.as_str()) {
+            return Err(Error::Invalid(format!(
+                "selected peak is outside the motif background: {peak}"
+            )));
+        }
+    }
+
+    Ok((background, selected))
+}
+
+fn validate_occurrences(background: &HashSet<&str>, occurrences: &[MotifOccurrence]) -> Result<()> {
+    let mut pairs = HashSet::new();
+    for occurrence in occurrences {
+        let peak = occurrence.peak_id.as_str();
+        let motif = occurrence.motif_id.as_str();
+        if !valid_label(motif) {
+            return Err(Error::Invalid("invalid motif occurrence identifier".into()));
+        }
+        if !background.contains(peak) {
+            return Err(Error::Invalid(format!(
+                "motif occurrence peak is outside the background: {peak}"
+            )));
+        }
+        if !pairs.insert((peak, motif)) {
+            return Err(Error::Invalid(format!(
+                "duplicate motif occurrence for {peak} and {motif}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn adjust_bh(result: &mut [MotifEnrichment]) {
     let hypotheses = result.len() as f64;
     result.sort_unstable_by(|left, right| {
         left.p_value
@@ -103,7 +128,6 @@ pub fn motif_enrichment(
         row.q_value = adjusted;
     }
     result.sort_unstable_by(|left, right| left.motif_id.cmp(&right.motif_id));
-    Ok(result)
 }
 
 fn peak_ids<'a>(peaks: &'a [String], group: &str) -> Result<HashSet<&'a str>> {
