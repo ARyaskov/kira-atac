@@ -97,6 +97,13 @@ impl Provenance {
         Ok(())
     }
 
+    pub(crate) fn single_library(&self) -> Option<&str> {
+        match self.sources.as_slice() {
+            [source] => Some(&source.library),
+            _ => None,
+        }
+    }
+
     pub(crate) fn sample(&self, column: usize) -> Result<Option<&str>> {
         if self.sources.is_empty() {
             return Ok(None);

@@ -13,6 +13,7 @@ pub struct MergedMatrix {
     pub matrix: AccessibilityMatrix,
     origins: Vec<BarcodeOrigin>,
     samples: Vec<String>,
+    libraries: Vec<(String, String)>,
 }
 
 #[derive(Debug)]
@@ -24,12 +25,19 @@ struct BarcodeOrigin {
 impl MergedMatrix {
     /// Write identifiers in the same order as the merged matrix columns.
     pub fn write_barcodes(&self, mut writer: impl Write) -> Result<()> {
-        writeln!(writer, "barcode\tsample_id\toriginal_barcode")?;
+        writeln!(
+            writer,
+            "barcode\tsample_id\toriginal_barcode\tlibrary_id\tnamespace"
+        )?;
         for (barcode, origin) in self.matrix.barcodes().iter().zip(&self.origins) {
             writeln!(
                 writer,
-                "{}\t{}\t{}",
-                barcode, self.samples[origin.sample], origin.original
+                "{}\t{}\t{}\t{}\t{}",
+                barcode,
+                self.samples[origin.sample],
+                origin.original,
+                self.libraries[origin.sample].0,
+                self.libraries[origin.sample].1
             )?;
         }
         Ok(())
@@ -82,6 +90,7 @@ pub fn merge<'a>(
         .collect();
 
     let mut samples = Vec::with_capacity(inputs.len());
+    let mut libraries = Vec::new();
     let mut barcodes = Vec::new();
     let mut origins = Vec::new();
     let mut offsets = vec![0];
@@ -99,6 +108,14 @@ pub fn merge<'a>(
             .flatten()
             .unwrap_or(sample);
         samples.push(biological.to_owned());
+        libraries.push((
+            matrix
+                .provenance()
+                .and_then(|p| p.single_library())
+                .unwrap_or("NA")
+                .to_owned(),
+            sample.to_owned(),
+        ));
         let mut ordered_columns: Vec<_> = (0..matrix.barcodes().len()).collect();
         ordered_columns.sort_unstable_by_key(|&column| &matrix.barcodes()[column]);
 
@@ -133,6 +150,7 @@ pub fn merge<'a>(
         matrix,
         origins,
         samples,
+        libraries,
     })
 }
 
@@ -222,7 +240,7 @@ mod tests {
         merged.write_barcodes(&mut output).unwrap();
         assert_eq!(
             output,
-            b"barcode\tsample_id\toriginal_barcode\nsample1:A\tsample1\tA\nsample1:G\tsample1\tG\nsample2:A\tsample2\tA\n"
+            b"barcode\tsample_id\toriginal_barcode\tlibrary_id\tnamespace\nsample1:A\tsample1\tA\tNA\tsample1\nsample1:G\tsample1\tG\tNA\tsample1\nsample2:A\tsample2\tA\tNA\tsample2\n"
         );
     }
 

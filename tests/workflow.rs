@@ -315,7 +315,7 @@ fn repeated_barcodes_stay_separate_through_sample_comparison() {
     success(&arguments.iter().map(String::as_str).collect::<Vec<_>>());
     assert_eq!(
         fs::read_to_string(merged.join("cells.tsv")).unwrap(),
-        "barcode\tsample_id\toriginal_barcode\nA:shared\tA\tshared\nB:shared\tB\tshared\nC:shared\tC\tshared\nD:shared\tD\tshared\n"
+        "barcode\tsample_id\toriginal_barcode\tlibrary_id\tnamespace\nA:shared\tA\tshared\tl\tA\nB:shared\tB\tshared\tl\tB\nC:shared\tC\tshared\tl\tC\nD:shared\tD\tshared\tl\tD\n"
     );
     success(&[
         "pseudobulk",

@@ -349,3 +349,77 @@ fn relabelling_identical_observations_cannot_create_independent_replicates() {
         false,
     );
 }
+
+#[test]
+fn technical_libraries_keep_one_sample_and_distinct_cell_labels() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    fixture(d);
+    fs::write(d.join("g"), "c\t2\t3\tx\t1\n").unwrap();
+    run(
+        d,
+        &[
+            "import-fragments",
+            "--input",
+            "g",
+            "--out",
+            "k2",
+            "--sample",
+            "s",
+            "--library",
+            "l2",
+            "--reference",
+            "r",
+        ],
+        true,
+    );
+    run(
+        d,
+        &[
+            "matrix",
+            "--input",
+            "k2",
+            "--type",
+            "peaks",
+            "--features",
+            "p",
+            "--out",
+            "second",
+        ],
+        true,
+    );
+    run(
+        d,
+        &[
+            "merge-matrices",
+            "--input",
+            "A=m",
+            "--input",
+            "B=second",
+            "--out",
+            "merged",
+        ],
+        true,
+    );
+    assert!(
+        fs::read_to_string(d.join("merged/cells.tsv"))
+            .unwrap()
+            .contains("B:x\ts\tx\tl2\tB\n")
+    );
+    run(
+        d,
+        &[
+            "pseudobulk",
+            "--input",
+            "merged/counts",
+            "--metadata",
+            "merged/cells.tsv",
+            "--out",
+            "groups",
+        ],
+        true,
+    );
+    let groups = fs::read_to_string(d.join("groups/groups.tsv")).unwrap();
+    assert_eq!(groups.lines().count(), 2);
+    assert!(groups.ends_with("\ts\t3\n"));
+}
