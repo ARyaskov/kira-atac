@@ -16,6 +16,17 @@ pub(super) struct Cli {
 pub(super) enum Command {
     /// Import, quality-control, filter and analyze a single fragment library.
     Run(Box<RunFiles>),
+    /// Select wells above the largest independently measured empty-well depth.
+    CallWells {
+        /// Single target library with library, barcode and nuclear_pairs columns.
+        #[arg(long)]
+        input: PathBuf,
+        /// Physically empty wells from independent libraries in the same format.
+        #[arg(long)]
+        empty_wells: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Call barcodes from fragments or per-barcode peak counts.
     CallCells {
         #[arg(long)]

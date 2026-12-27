@@ -139,6 +139,23 @@ fn run(mut command: Command, resources: limits::ResourceLimits) -> Result<()> {
     let limits = resources.read()?;
     match command {
         Command::Run(options) => run_workflow(*options, resources)?,
+        Command::CallWells {
+            input: path,
+            empty_wells,
+            out,
+        } => {
+            if path == empty_wells {
+                return Err(invalid("separate target and control tables are required"));
+            }
+            write_directory(&out, |dest| {
+                qc::call_wells(
+                    input(&path)?,
+                    input(&empty_wells)?,
+                    dest,
+                    limits.max_axis_len,
+                )
+            })?;
+        }
         Command::CallCells {
             input: path,
             sizes,

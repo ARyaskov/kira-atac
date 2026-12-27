@@ -70,3 +70,49 @@ A second study reported empty control wells for scCAT-seq. Its Supplementary
 Data 1 contains 74 retained K562 wells and lacks explicit empty well IDs
 and fragment-in-peak counts. It therefore does not enter this panel.
 [Liu et al., scCAT-seq](https://www.nature.com/articles/s41467-018-08205-7)
+
+## Frozen empty-well comparison
+
+`call-wells` expects two TSVs with the exact header below. Use one
+library for the target and different libraries for the controls.
+Include zero-depth wells. Supply only physically empty wells in the
+training file and use identical nuclear pair counting in both files.
+
+~~~text
+library  barcode  nuclear_pairs
+~~~
+
+~~~sh
+kira-atac call-wells --input target.tsv --empty-wells controls.tsv --out selected
+python scripts/check_well_transfer.py target/debug/kira-atac study.sdrf.txt uniq_nuc_frags.txt
+~~~
+
+The command selects depths strictly above the largest training control.
+The output comprises `well_decisions.tsv` for every target well,
+`barcodes.tsv` for selected wells, and `well_selection.json` with
+the contributing libraries, denominator and threshold. Use the barcode
+list with `run --cell-barcodes` for a matching library. Depth selection
+alone does not assess singlets or ATAC quality.
+
+The checker runs the public command on all eleven plates twice. Each
+test holds out every well of a complete plate or a complete animal
+from the negative controls. In the second analysis the target plates
+of one animal are scored separately with the other animal's controls.
+The SDRF identifies plates 1 to 4 as mouse 1 and 5 to 11 as mouse 2.
+The checker verifies every output row against pairwise comparisons with
+all eligible controls. No threshold uses a held-out depth or label.
+
+| Holdout unit | Intended nuclei recovered | Empty wells selected |
+| --- | ---: | ---: |
+| Plate | 3,490 / 3,631 (96.12%) | 1 / 17 (5.88%) |
+| Animal | 3,575 / 3,631 (98.46%) | 3 / 17 (17.65%) |
+
+For a new exchangeable empty observation the probability of exceeding
+all n controls is at most 1/(n+1), with ties excluded. This is the rank
+resolution shown in the summary. Plate dependence, differences between
+animals and shared training sets limit the interpretation. Neither
+experiment provides an FDR guarantee. In particular, the higher observed
+animal-level error cautions against transferring a depth threshold to
+an unmatched background. These results are specific to the plate
+protocol. See [ARC calibration](FROZEN_CELL_CALIBRATION.md) for a
+different validation using RNA labels.
