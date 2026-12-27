@@ -37,6 +37,25 @@ def verify_cli(root, binary):
             raise ValueError(f"rho={rho}: observed {row[5]} expected {expected}")
 
 
+def verify_deep(root, binary):
+    # The exact tail is independently tractable for this deep regression case.
+    with (root / "deep").open("w") as out:
+        for i in range(90000):
+            start = 250 if i < 30000 else 410
+            out.write(f"chr1\t{start}\t{start+2}\tcell{i}\t1\n")
+    command = [binary, "call-peaks", "--input", "deep", "--sizes", "sizes",
+               "--adjusted-fragments", "--method", "local", "--peak-boundaries", "tested",
+               "--bin-size", "100", "--background-radius", "200", "--max-q", "0.05",
+               "--background-rho", "0.05", "--out", "deep.bed"]
+    subprocess.run(command, cwd=root, check=True)
+    row, = (root / "deep.bed").read_text().splitlines()
+    assert row.split("\t")[:3] == ["chr1", "400", "500"]
+    actual = float(row.split("\t")[5])
+    exact = 2 * np.exp(betabinom.logpmf(np.arange(60000, 90001), 90000, 3.8, 15.2)).sum()
+    assert exact <= actual < 0.002, (exact, actual)
+    return {"exact": float(exact), "bound": actual}
+
+
 def panel(path, chrom, draws):
     with path.open("w") as handle:
         print(*HEADER, sep="\t", file=handle)
@@ -78,7 +97,9 @@ def main():
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         verify_cli(root, args.binary.resolve())
-        print(json.dumps(verify_holdout(root), indent=2))
+        report = verify_holdout(root)
+        report["deep"] = verify_deep(root, args.binary.resolve())
+        print(json.dumps(report, indent=2))
 
 
 if __name__ == "__main__":

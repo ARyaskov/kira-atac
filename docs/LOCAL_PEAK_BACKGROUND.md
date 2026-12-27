@@ -11,10 +11,18 @@ parameters `p (1-rho)/rho` and `(1-p) (1-rho)/rho`.
 
 For each radius and endpoint class, the reported bound is the larger of
 the beta-binomial upper tail and the existing binomial Chernoff bound.
-The radius, endpoint and BY rules retain their definitions. Counts above
-65,536 trials in a neighborhood receive an upper bound of one to bound
-summation cost. The tested bin remains in the family. Cache and grouped
-TSV paths use the same probability calculation.
+The radius, endpoint and BY rules retain their definitions. For more than
+65,536 trials, replace direct summation with an upper bound from the
+falling factorial moments. For observed count k and order r from 1 to
+min(k, 4096), apply Markov's inequality to X falling r divided by k
+falling r. Given a beta rate U, the conditional expectation of the
+numerator is n falling r times U to the power r. Integrating over U
+gives successive factors (n-i)/(k-i) times (alpha+i)/(alpha+beta+i)
+for i from 0 to r-1. Both ratios are nondecreasing. Stop when the
+next factor reaches one. This upper bound can sacrifice sensitivity,
+but permits enrichment at high depth. Cache and grouped TSV paths use
+the same probability calculation. The bounds treat rho as fixed and
+do not account for uncertainty in an estimated correlation.
 
 ## Control calibration
 
@@ -88,3 +96,9 @@ References
 - [SciPy beta-binomial distribution](https://docs.scipy.org/doc/scipy/reference/generated/scipy.stats.betabinom.html)
 - [Prediction intervals for overdispersed binomial endpoints](https://doi.org/10.1002/pst.70033)
 - [10x PBMC v1.1 dataset](https://www.10xgenomics.com/datasets/500-peripheral-blood-mononuclear-cells-pbm-cs-from-a-healthy-donor-next-gem-v-1-1-1-1-standard-2-0-0)
+
+The public deep-window regression compares 60,000 successes out of
+90,000 per endpoint with exposure 0.2 and rho 0.05. After correcting
+for the two endpoint classes, direct SciPy summation gives 0.00002367.
+The CLI bound is 0.00017394. The bin now passes the BY criterion at
+0.05. The previous depth cap returned one.

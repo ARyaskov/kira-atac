@@ -534,16 +534,20 @@ fn analyze_contig(
     }
 }
 
-// Bound the cost of summing the exact tail. Larger neighborhoods supply a
-// valid but uninformative bound of one and still count in the BY family.
+// Limit direct summation. For deeper neighborhoods use a factorial moment
+// bound instead of discarding all evidence for enrichment.
 const MAX_BETA_BINOMIAL_TRIALS: u64 = 65_536;
 
 fn beta_binomial_tail(trials: u64, observed: u64, p: f64, rho: f64) -> f64 {
-    if observed == 0 || p >= 1.0 || trials > MAX_BETA_BINOMIAL_TRIALS {
+    if observed == 0 || p >= 1.0 {
         return 1.0;
     }
     if p <= 0.0 {
         return f64::MIN_POSITIVE;
+    }
+
+    if trials > MAX_BETA_BINOMIAL_TRIALS {
+        return factorial_bound(trials, observed, p, rho);
     }
 
     // Use alpha and beta multiplied by rho to avoid division by small rho.
@@ -562,6 +566,27 @@ fn beta_binomial_tail(trials: u64, observed: u64, p: f64, rho: f64) -> f64 {
         tail += log_mass.exp();
     }
     tail.clamp(f64::MIN_POSITIVE, 1.0)
+}
+
+// Apply Markov's inequality to (X)_r for X conditional on its beta rate.
+// Ratios of consecutive bounds increase up to r = observed. Every order
+// is valid separately, so stopping early only sacrifices tightness.
+fn factorial_bound(trials: u64, observed: u64, p: f64, rho: f64) -> f64 {
+    let scale = 1.0 - rho;
+    let mut bound = 1.0;
+    for i in 0..observed.min(4096) {
+        let rate = (p * scale + i as f64 * rho) / (scale + i as f64 * rho);
+        let ratio = (trials - i) as f64 / (observed - i) as f64 * rate;
+        if ratio >= 1.0 {
+            break;
+        }
+        // Round toward a larger upper bound after the floating operations.
+        bound *= (ratio * (1.0 + 16.0 * f64::EPSILON)).min(1.0);
+        if bound <= f64::MIN_POSITIVE {
+            return f64::MIN_POSITIVE;
+        }
+    }
+    bound
 }
 
 // Sum a fixed-size prefix and bound the remaining terms by a decreasing integral.
@@ -585,6 +610,17 @@ mod tests {
             beta_binomial_tail(MAX_BETA_BINOMIAL_TRIALS + 1, 100, 0.1, 0.05),
             1.0
         );
+        let deep = beta_binomial_tail(90_000, 60_000, 0.2, 0.05);
+        assert!(deep > 0.0 && deep < 0.001);
+        for n in 1..65 {
+            for observed in 1..=n {
+                for (p, rho) in [(0.1, 0.001), (0.25, 0.05), (0.9, 0.7)] {
+                    let exact = beta_binomial_tail(n, observed, p, rho);
+                    let bound = factorial_bound(n, observed, p, rho);
+                    assert!(bound <= 1.0 && bound >= exact * (1.0 - 1e-11));
+                }
+            }
+        }
         assert!((beta_binomial_tail(1, 1, 0.125, 0.9) - 0.125).abs() < 1e-15);
     }
 
