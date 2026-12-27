@@ -423,3 +423,49 @@ fn technical_libraries_keep_one_sample_and_distinct_cell_labels() {
     assert_eq!(groups.lines().count(), 2);
     assert!(groups.ends_with("\ts\t3\n"));
 }
+
+#[test]
+fn exhausting_matrix_scratch_space_leaves_no_partial_output() {
+    let temp = tempfile::tempdir().unwrap();
+    let d = temp.path();
+    fixture(d);
+    run(
+        d,
+        &[
+            "matrix",
+            "--input",
+            "k",
+            "--type",
+            "peaks",
+            "--features",
+            "p",
+            "--out",
+            "partial",
+            "--max-spool-bytes",
+            "1",
+        ],
+        false,
+    );
+    assert!(!d.join("partial").exists());
+    run(
+        d,
+        &[
+            "matrix",
+            "--input",
+            "k",
+            "--type",
+            "peaks",
+            "--features",
+            "p",
+            "--out",
+            "bounded",
+            "--max-spool-bytes",
+            "1024",
+            "--threads",
+            "2",
+            "--max-workers",
+            "1",
+        ],
+        true,
+    );
+}

@@ -232,12 +232,45 @@ impl MatrixSpool<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct SpoolOptions {
+    pub blocks: Blocks,
+    pub max_bytes: u64,
+}
+impl From<Blocks> for SpoolOptions {
+    fn from(blocks: Blocks) -> Self {
+        Self {
+            blocks,
+            max_bytes: u64::MAX,
+        }
+    }
+}
+struct LimitedBody<'a> {
+    body: &'a mut File,
+    remaining: u64,
+}
+impl Write for LimitedBody<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() as u64 > self.remaining {
+            return Err(std::io::Error::other(
+                "matrix spool exceeds --max-spool-bytes",
+            ));
+        }
+        let n = self.body.write(bytes)?;
+        self.remaining -= n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.body.flush()
+    }
+}
+
 pub fn spool_features<'a>(
     cache: &Cache,
     features: &'a [Feature],
     options: &MatrixOptions,
     keep: Option<&HashSet<String>>,
-    blocks: Blocks,
+    blocks: impl Into<SpoolOptions>,
     sizes: Option<&[(String, u64)]>,
     deduplication: crate::provenance::Deduplication,
 ) -> Result<MatrixSpool<'a>> {
@@ -247,7 +280,7 @@ pub fn spool_features<'a>(
     provenance.source(cache, sizes)?;
     provenance.deduplication = cache.resolved_deduplication(deduplication)?;
     let index = FeatureIndex::new(features)?;
-    let (body, barcodes) = spool(cache, features.len(), keep, blocks, |column, f| {
+    let (body, barcodes) = spool(cache, features.len(), keep, blocks.into(), |column, f| {
         count_feature(&index, options, column, f)
     })?;
     Ok(MatrixSpool {
@@ -262,14 +295,17 @@ fn spool(
     cache: &Cache,
     nrows: usize,
     keep: Option<&HashSet<String>>,
-    blocks: Blocks,
+    budget: SpoolOptions,
     hit: impl Fn(&mut Accumulator, FragmentRef<'_>) -> Result<()> + Sync,
 ) -> Result<(DiskBody, Vec<String>)> {
     let mut barcodes = Vec::new();
     let mut nnz = 0u64;
     let mut body = tempfile::tempfile()?;
-    let mut writer = BufWriter::new(&mut body);
-    visit_columns(cache, nrows, keep, blocks, hit, |name, column| {
+    let mut writer = BufWriter::new(LimitedBody {
+        body: &mut body,
+        remaining: budget.max_bytes,
+    });
+    visit_columns(cache, nrows, keep, budget.blocks, hit, |name, column| {
         barcodes.push(name.to_string());
         checked_add(&mut nnz, column.len() as u64)?;
         for (row, value) in column {
@@ -349,17 +385,26 @@ pub fn tiles_from_cache<'a>(
     blocks: Blocks,
     deduplication: crate::provenance::Deduplication,
 ) -> Result<TileMatrix<'a>> {
-    tiles(cache, sizes, width, options, blocks, deduplication, false)
+    tiles(cache, sizes, width, options, blocks, deduplication, None)
 }
 pub fn spool_tiles<'a>(
     cache: &Cache,
     sizes: &'a [(String, u64)],
     width: u64,
     options: &MatrixOptions,
-    blocks: Blocks,
+    blocks: impl Into<SpoolOptions>,
     deduplication: crate::provenance::Deduplication,
 ) -> Result<TileMatrix<'a>> {
-    tiles(cache, sizes, width, options, blocks, deduplication, true)
+    let budget = blocks.into();
+    tiles(
+        cache,
+        sizes,
+        width,
+        options,
+        budget.blocks,
+        deduplication,
+        Some(budget.max_bytes),
+    )
 }
 fn tiles<'a>(
     cache: &Cache,
@@ -368,7 +413,7 @@ fn tiles<'a>(
     options: &MatrixOptions,
     blocks: Blocks,
     deduplication: crate::provenance::Deduplication,
-    spill: bool,
+    spill: Option<u64>,
 ) -> Result<TileMatrix<'a>> {
     validate_options(options)?;
     contig_lengths(sizes)?;
@@ -419,8 +464,8 @@ fn tiles<'a>(
         }
         Ok(())
     };
-    let (counts, barcodes) = if spill {
-        let (body, cells) = spool(cache, nrows, None, blocks, hit)?;
+    let (counts, barcodes) = if let Some(max_bytes) = spill {
+        let (body, cells) = spool(cache, nrows, None, SpoolOptions { blocks, max_bytes }, hit)?;
         (TileCounts::Spilled(body), cells)
     } else {
         let (counts, cells) = collect(cache, nrows, None, blocks, hit)?;

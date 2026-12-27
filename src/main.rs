@@ -134,9 +134,11 @@ fn require_counts(
     }
 }
 
-fn run(command: Command, limits: kira_scio::ReadLimits) -> Result<()> {
+fn run(mut command: Command, resources: limits::ResourceLimits) -> Result<()> {
+    resources.apply(&mut command)?;
+    let limits = resources.read()?;
     match command {
-        Command::Run(options) => run_workflow(*options)?,
+        Command::Run(options) => run_workflow(*options, resources)?,
         Command::Validate { input, cache } => {
             let mut count = 0u64;
             if cache {
@@ -696,7 +698,7 @@ fn run(command: Command, limits: kira_scio::ReadLimits) -> Result<()> {
                     .filter(|f| keep.contains(f.barcode))
                     .map(|f| Ok(f.to_owned())),
                 cache.identity(),
-                64 * 1024 * 1024,
+                resources.memory(64 * 1024 * 1024),
                 true,
                 cache.deduplication(),
             )?;
@@ -1081,7 +1083,7 @@ fn run(command: Command, limits: kira_scio::ReadLimits) -> Result<()> {
                             &features,
                             &options,
                             None,
-                            blocks,
+                            resources.spool(blocks),
                             sizes,
                             deduplication,
                         )?;
@@ -1094,8 +1096,14 @@ fn run(command: Command, limits: kira_scio::ReadLimits) -> Result<()> {
                     matrix::from_cache(&cache, &features, &options, None, blocks)?
                 }
                 (MatrixType::Tiles, None, Some(sizes), Some(width)) => {
-                    let tiles =
-                        matrix::spool_tiles(&cache, sizes, width, &options, blocks, deduplication)?;
+                    let tiles = matrix::spool_tiles(
+                        &cache,
+                        sizes,
+                        width,
+                        &options,
+                        resources.spool(blocks),
+                        deduplication,
+                    )?;
                     return match format {
                         MatrixFormat::Mex => tiles.write_mex(&out),
                         MatrixFormat::Atac | MatrixFormat::Arc => {
@@ -1139,7 +1147,7 @@ fn run(command: Command, limits: kira_scio::ReadLimits) -> Result<()> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match Hardware::detect().and_then(|_| run(cli.command, cli.limits.read()?)) {
+    match Hardware::detect().and_then(|_| run(cli.command, cli.limits)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("kira-atac: {error}");

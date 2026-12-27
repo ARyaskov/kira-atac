@@ -104,7 +104,7 @@ pub(super) fn write_lsi(directory: &Path, result: &normalization::LsiResult) -> 
     result.write_manifest(directory)
 }
 
-pub(super) fn run_workflow(options: RunFiles) -> Result<()> {
+pub(super) fn run_workflow(options: RunFiles, resources: limits::ResourceLimits) -> Result<()> {
     if options
         .min_tss_enrichment
         .is_some_and(|value| !value.is_finite() || value < 0.0)
@@ -201,7 +201,7 @@ pub(super) fn run_workflow(options: RunFiles) -> Result<()> {
                     weight_by_support: false,
                 },
                 Some(&retained),
-                options.blocks,
+                resources.spool(options.blocks),
                 Some(&sizes),
                 options.deduplication,
             )?
@@ -230,6 +230,7 @@ pub(super) fn run_workflow(options: RunFiles) -> Result<()> {
                 &TfidfOptions::default(),
                 &LsiOptions {
                     components,
+                    memory_limit: resources.memory(LsiOptions::default().memory_limit),
                     ..Default::default()
                 },
             )?;
