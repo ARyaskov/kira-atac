@@ -217,6 +217,26 @@
         "--tss-cohort"
       ]
     },
+    "call-cells": {
+      "description": "Call barcodes from fragment FRiP in one pass without a cache or matrix",
+      "options": [
+        "--background-barcodes",
+        "--cell-call-beta-binomial-diagnostics",
+        "--cell-call-depth-bins-per-octave",
+        "--cell-call-exact-depth",
+        "--cell-call-max-q",
+        "--help",
+        "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
+        "--out",
+        "--peaks",
+        "--sizes"
+      ]
+    },
     "validate": {
       "description": "Validate a fragment TSV or an explicitly selected KATAC cache",
       "options": [

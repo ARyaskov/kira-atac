@@ -327,3 +327,54 @@ fn beta_binomial_diagnostic_reports_factorial_moments_without_changing_ranks() {
     let decisions = fs::read_to_string(qc.join("barcode_decisions.tsv")).unwrap();
     assert!(decisions.contains("candidate\ttrue\ttrue\tNA\tNA\t4\t0.4\t0.4\tNA"));
 }
+
+#[test]
+fn streaming_calls_agree_with_indexed_workflow() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write_inputs(
+        root,
+        "chr1\t100\t110\tC\t4\nchr1\t2\t10\tA\t2\nchr1\t90\t101\tB\t1\nchr1\t4\t11\tA\t3\n",
+    );
+    fs::write(root.join("peaks.bed"), "chr1\t0\t100\ta\nchr1\t3\t20\tb\n").unwrap();
+    fs::write(root.join("controls"), "C\n").unwrap();
+    let args = [
+        "--background-barcodes",
+        "controls",
+        "--cell-call-exact-depth",
+    ];
+    assert_success(workflow(root, &args));
+    let run = |dest: &str| {
+        Command::new(env!("CARGO_BIN_EXE_kira-atac"))
+            .current_dir(root)
+            .args([
+                "call-cells",
+                "--input",
+                "fragments.tsv",
+                "--peaks",
+                "peaks.bed",
+                "--sizes",
+                "sizes.tsv",
+                "--out",
+                dest,
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert_success(run("fast"));
+    for name in ["barcode_decisions.tsv", "filtering_reasons.tsv"] {
+        assert_eq!(
+            fs::read(root.join("fast/qc").join(name)).unwrap(),
+            fs::read(root.join("out/qc").join(name)).unwrap()
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("fast/qc/cells.tsv")).unwrap(),
+        "barcode\tfragments\tfragments_in_peaks\nA\t2\t2\nB\t1\t1\nC\t1\t0\n"
+    );
+    assert!(!root.join("fast/fragments.katac").exists());
+    fs::write(root.join("fragments.tsv"), "chr1\t1\t1001\tA\t1\n").unwrap();
+    assert!(!run("bad").status.success());
+    assert!(!root.join("bad").exists());
+}

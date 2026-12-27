@@ -65,7 +65,7 @@ def overlap(left, right):
             "jaccard": lengths[2] / total if total else None}
 
 
-def verify(binary, name, fragments, producer_peaks, cell_table, every, assembly, modes):
+def verify(binary, name, fragments, producer_peaks, cell_table, every, assembly, modes, stream=False):
     producer = labels(cell_table)
     regions = list(bed(producer_peaks))
     with TemporaryDirectory(prefix="atac-chemistry-") as work:
@@ -93,11 +93,16 @@ def verify(binary, name, fragments, producer_peaks, cell_table, every, assembly,
         cache = root / "called-input.katac"
         for mode in modes:
             out = root / mode
-            subprocess.run([binary, "run", "--fragments", fragment_file, "--sizes", sizes,
-                            "--peaks", peaks, "--sample", "pbmc", "--library", name,
-                            "--reference", assembly, "--coordinates", "tn5-adjusted",
-                            "--deduplication", "collapsed", "--background-barcodes", background,
-                            "--out", out, *MODES[mode]], check=True)
+            if stream:
+                subprocess.run([binary, "call-cells", "--input", fragment_file, "--sizes", sizes,
+                                "--peaks", peaks, "--background-barcodes", background,
+                                "--out", out, *MODES[mode]], check=True)
+            else:
+                subprocess.run([binary, "run", "--fragments", fragment_file, "--sizes", sizes,
+                                "--peaks", peaks, "--sample", "pbmc", "--library", name,
+                                "--reference", assembly, "--coordinates", "tn5-adjusted",
+                                "--deduplication", "collapsed", "--background-barcodes", background,
+                                "--out", out, *MODES[mode]], check=True)
             actual = {row["barcode"]: (int(row["fragments"]), int(row["fragments_in_peaks"]))
                       for row in read_tsv(out / "qc/cells.tsv")}
             expected = {key: (count, hits[key]) for key, count in depth.items()}
@@ -105,9 +110,11 @@ def verify(binary, name, fragments, producer_peaks, cell_table, every, assembly,
             result, floor = calibrate(out, depth, set(kept_cells), controls, mode)
             report["modes"][mode] = {"minimum_attainable_q": floor, **result}
 
-            if mode == modes[-1]:
+            if not stream and mode == modes[-1]:
                 (out / "fragments.katac").rename(cache)
             shutil.rmtree(out)
+        if stream:
+            return report
         barcodes = root / "cells.tsv"
         barcodes.write_text("".join(f"{x}\n" for x in kept_cells))
         output = root / "called.bed"
@@ -127,13 +134,14 @@ def main():
     for option in ("fragments", "peaks", "singlecell"):
         parser.add_argument(option, type=Path)
     parser.add_argument("--every", type=int, default=1)
+    parser.add_argument("--stream", action="store_true", help="Validate calls only, without a KATAC or peak calling")
     parser.add_argument("--assembly", required=True)
     parser.add_argument("--mode", choices=MODES, action="append")
     args = parser.parse_args()
     if args.every < 1:
         parser.error("--every must be positive")
     report = verify(args.binary.resolve(), args.name, args.fragments, args.peaks, args.singlecell,
-                    args.every, args.assembly, args.mode or list(MODES))
+                    args.every, args.assembly, args.mode or list(MODES), args.stream)
     print(json.dumps(report, indent=2))
 
 

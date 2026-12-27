@@ -16,6 +16,19 @@ pub(super) struct Cli {
 pub(super) enum Command {
     /// Import, quality-control, filter and analyze a single fragment library.
     Run(Box<RunFiles>),
+    /// Call barcodes from fragment FRiP in one pass without a cache or matrix.
+    CallCells {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        sizes: PathBuf,
+        #[arg(long)]
+        peaks: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[command(flatten)]
+        policy: qc::CallingPolicy,
+    },
     /// Validate a fragment TSV or an explicitly selected KATAC cache.
     Validate {
         #[arg(long)]

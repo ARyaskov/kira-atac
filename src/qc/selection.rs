@@ -10,6 +10,93 @@ use super::{CellQc, QcReport};
 use crate::fragment::{buffered_input, valid_identifier};
 use crate::{Error, Result};
 
+/// Background rank test for a single fragment library.
+#[derive(Args, Debug)]
+pub struct CallingPolicy {
+    /// Known background barcodes observed in this library.
+    #[arg(long)]
+    pub background_barcodes: PathBuf,
+    #[arg(long)]
+    pub cell_call_max_q: Option<f64>,
+    #[arg(long)]
+    pub cell_call_depth_bins_per_octave: Option<u32>,
+    #[arg(long, conflicts_with = "cell_call_depth_bins_per_octave")]
+    pub cell_call_exact_depth: bool,
+    #[arg(long)]
+    pub cell_call_beta_binomial_diagnostics: bool,
+}
+
+/// Retain only sufficient statistics for the fragment-body rank test.
+/// No other QC filter or per-peak membership is computed in this path.
+pub fn call_stream(
+    fragments: impl Iterator<Item = Result<crate::fragment::Fragment>>,
+    peaks: &[crate::matrix::Feature],
+    sizes: &[(String, u64)],
+    policy: &CallingPolicy,
+    directory: &Path,
+) -> Result<()> {
+    let lengths = super::contig_lengths(sizes)?;
+    let index = super::FeatureIndex::new(peaks)?;
+    let mut observed = HashSet::new();
+    let mut totals = std::collections::HashMap::<String, (u64, u64)>::new();
+    for item in fragments {
+        let fragment = item?;
+        super::validate_fragment((&fragment).into())?;
+        let Some((&name, &length)) = lengths.get_key_value(fragment.contig.as_str()) else {
+            return Err(invalid("unknown fragment contig"));
+        };
+        if fragment.end > length {
+            return Err(invalid("fragment exceeds reference length"));
+        }
+        observed.insert(name);
+        let hit = index.overlaps(name, fragment.start, fragment.end);
+        let (depth, hits) = totals.entry(fragment.barcode).or_default();
+        super::checked_add(depth, 1)?;
+        super::checked_add(hits, u64::from(hit))?;
+    }
+    if !peaks.iter().any(|p| observed.contains(p.contig.as_str())) {
+        return Err(invalid("no shared fragment and peak contigs"));
+    }
+    let mut cells = Vec::with_capacity(totals.len());
+    for (barcode, (depth, hits)) in totals {
+        let mut row = super::CellAccumulator::new(&barcode, false, false, false, false).row;
+        row.fragments = depth;
+        row.fragments_in_peaks = Some(hits);
+        cells.push(row);
+    }
+    cells.sort_unstable_by(|a, b| a.barcode.cmp(&b.barcode));
+    let mut counts = writer(directory, "cells.tsv")?;
+    writeln!(counts, "barcode\tfragments\tfragments_in_peaks")?;
+    for cell in &cells {
+        writeln!(
+            counts,
+            "{}\t{}\t{}",
+            cell.barcode,
+            cell.fragments,
+            cell.fragments_in_peaks.unwrap()
+        )?;
+    }
+    counts.flush()?;
+    let report = QcReport {
+        cells,
+        tss_cohort_size: 0,
+        tss_windows: None,
+        profile: Default::default(),
+        fragment_lengths: BTreeMap::new(),
+        tss_profile: None,
+    };
+    let filters = CellFilters {
+        background_barcodes: Some(policy.background_barcodes.clone()),
+        cell_call_max_q: policy.cell_call_max_q,
+        cell_call_depth_bins_per_octave: policy.cell_call_depth_bins_per_octave,
+        cell_call_exact_depth: policy.cell_call_exact_depth,
+        cell_call_beta_binomial_diagnostics: policy.cell_call_beta_binomial_diagnostics,
+        ..Default::default()
+    };
+    select(&report, &filters, 1, None, directory)?;
+    Ok(())
+}
+
 /// Optional cell calling and QC policies for one library.
 #[derive(Args, Debug, Default)]
 pub struct CellFilters {

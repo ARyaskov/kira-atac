@@ -157,3 +157,18 @@ with a measured peak RSS of 12,222,464 bytes. A 100,003-row run with
 a partial block reported 12,337,152 bytes. Startup, scheduling and pipe
 overhead are included. These figures cover parsing and validation only.
 They give no bound for sorting, matrix construction, or LSI.
+
+## Cache-free cell calling
+
+`kira-atac call-cells --input fragments.tsv.gz --peaks peaks.bed
+--sizes genome.sizes --background-barcodes background.tsv --out calls`
+runs the same empirical FRiP test as `run` on one library. Each fragment
+row contributes once to its barcode and at most once to the numerator,
+even if several peaks overlap. Duplicate support is ignored. Barcodes
+and peak intervals determine the working set. The command reads unsorted
+rows and has no sorting, cache or matrix stage. It does not establish
+deduplication. Resolve that upstream when interpreting rows as molecules.
+
+The output is a reduced `qc/cells.tsv` with barcode, fragments and
+fragments_in_peaks, plus the standard decisions and filtering reports.
+For the other QC metrics, peak matrix and indexed queries use `run`.

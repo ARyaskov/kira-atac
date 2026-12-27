@@ -139,6 +139,22 @@ fn run(mut command: Command, resources: limits::ResourceLimits) -> Result<()> {
     let limits = resources.read()?;
     match command {
         Command::Run(options) => run_workflow(*options, resources)?,
+        Command::CallCells {
+            input: path,
+            sizes,
+            peaks,
+            out,
+            policy,
+        } => {
+            let sizes = matrix::read_genome_sizes(input(&sizes)?)?;
+            let peaks = matrix::read_bed(input(&peaks)?)?;
+            validate_feature_bounds(&peaks, &sizes)?;
+            write_directory(&out, |root| {
+                let dest = root.join("qc");
+                fs::create_dir(&dest)?;
+                qc::call_stream(records(&path)?, &peaks, &sizes, &policy, &dest)
+            })?;
+        }
         Command::Validate { input, cache } => {
             let mut count = 0u64;
             if cache {
