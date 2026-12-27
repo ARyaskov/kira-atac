@@ -61,6 +61,21 @@ fn numeric_cell_blocks_match_the_interval_oracle_for_all_units() -> Result<()> {
                 },
                 Default::default(),
             )?;
+            let staged = matrix::spool_tiles(
+                &cache,
+                &sizes,
+                4,
+                &options,
+                Blocks {
+                    threads: 2,
+                    block_cells: 2,
+                },
+                Default::default(),
+            )?;
+            let (mut text, mut expected) = (Vec::new(), Vec::new());
+            staged.write_matrix_market(&mut text)?;
+            reference.write_matrix_market(&mut expected)?;
+            assert_eq!(text, expected);
             let dir = tempfile::tempdir()?;
             compact.write_mex(&dir.path().join("tiles"))?;
             assert_eq!(

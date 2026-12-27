@@ -189,26 +189,29 @@ fn count_feature(
 pub struct MatrixSpool<'a> {
     features: &'a [Feature],
     barcodes: Vec<String>,
-    body: File,
-    nnz: u64,
+    body: DiskBody,
     provenance: crate::provenance::Provenance,
 }
-impl MatrixSpool<'_> {
-    pub fn write_matrix_market(&self, mut writer: impl Write) -> Result<()> {
+struct DiskBody {
+    body: File,
+    nnz: u64,
+    nrows: usize,
+}
+impl DiskBody {
+    fn write(&self, ncols: usize, mut writer: impl Write) -> Result<()> {
         use std::io::Seek;
         writeln!(writer, "%%MatrixMarket matrix coordinate integer general")?;
-        writeln!(
-            writer,
-            "{} {} {}",
-            self.features.len(),
-            self.barcodes.len(),
-            self.nnz
-        )?;
+        writeln!(writer, "{} {} {}", self.nrows, ncols, self.nnz)?;
         let mut body = &self.body;
         body.rewind()?;
         std::io::copy(&mut body, &mut writer)?;
         writer.flush()?;
         Ok(())
+    }
+}
+impl MatrixSpool<'_> {
+    pub fn write_matrix_market(&self, writer: impl Write) -> Result<()> {
+        self.body.write(self.barcodes.len(), writer)
     }
     pub fn write_mex(&self, dir: &Path) -> Result<()> {
         write_mex_bundle(
@@ -244,46 +247,56 @@ pub fn spool_features<'a>(
     provenance.source(cache, sizes)?;
     provenance.deduplication = cache.resolved_deduplication(deduplication)?;
     let index = FeatureIndex::new(features)?;
-    let mut barcodes = Vec::new();
-    let mut nnz = 0u64;
-    let mut body = tempfile::tempfile()?;
-    let mut writer = BufWriter::new(&mut body);
-    visit_columns(
-        cache,
-        features.len(),
-        keep,
-        blocks,
-        |column, f| count_feature(&index, options, column, f),
-        |name, column| {
-            barcodes.push(name.to_string());
-            checked_add(&mut nnz, column.len() as u64)?;
-            for (row, value) in column {
-                writeln!(
-                    writer,
-                    "{} {} {}",
-                    u64::from(row) + 1,
-                    barcodes.len(),
-                    value
-                )?;
-            }
-            Ok(())
-        },
-    )?;
-    writer.flush()?;
-    drop(writer);
+    let (body, barcodes) = spool(cache, features.len(), keep, blocks, |column, f| {
+        count_feature(&index, options, column, f)
+    })?;
     Ok(MatrixSpool {
         features,
         barcodes,
         body,
-        nnz,
         provenance,
     })
+}
+
+fn spool(
+    cache: &Cache,
+    nrows: usize,
+    keep: Option<&HashSet<String>>,
+    blocks: Blocks,
+    hit: impl Fn(&mut Accumulator, FragmentRef<'_>) -> Result<()> + Sync,
+) -> Result<(DiskBody, Vec<String>)> {
+    let mut barcodes = Vec::new();
+    let mut nnz = 0u64;
+    let mut body = tempfile::tempfile()?;
+    let mut writer = BufWriter::new(&mut body);
+    visit_columns(cache, nrows, keep, blocks, hit, |name, column| {
+        barcodes.push(name.to_string());
+        checked_add(&mut nnz, column.len() as u64)?;
+        for (row, value) in column {
+            writeln!(
+                writer,
+                "{} {} {}",
+                u64::from(row) + 1,
+                barcodes.len(),
+                value
+            )?;
+        }
+        Ok(())
+    })?;
+    writer.flush()?;
+    drop(writer);
+    Ok((DiskBody { body, nnz, nrows }, barcodes))
+}
+
+enum TileCounts {
+    Resident(Csc<u64>),
+    Spilled(DiskBody),
 }
 /// Compact tile axis. Only the current exported label needs string storage.
 pub struct TileMatrix<'a> {
     sizes: &'a [(String, u64)],
     width: u64,
-    counts: Csc<u64>,
+    counts: TileCounts,
     barcodes: Vec<String>,
     provenance: crate::provenance::Provenance,
 }
@@ -304,7 +317,10 @@ impl TileMatrix<'_> {
         })
     }
     pub fn write_matrix_market(&self, writer: impl Write) -> Result<()> {
-        write_counts(self.counts.view(), writer)
+        match &self.counts {
+            TileCounts::Resident(data) => write_counts(data.view(), writer),
+            TileCounts::Spilled(body) => body.write(self.barcodes.len(), writer),
+        }
     }
     pub fn write_mex(&self, dir: &Path) -> Result<()> {
         write_mex_bundle(
@@ -333,6 +349,27 @@ pub fn tiles_from_cache<'a>(
     blocks: Blocks,
     deduplication: crate::provenance::Deduplication,
 ) -> Result<TileMatrix<'a>> {
+    tiles(cache, sizes, width, options, blocks, deduplication, false)
+}
+pub fn spool_tiles<'a>(
+    cache: &Cache,
+    sizes: &'a [(String, u64)],
+    width: u64,
+    options: &MatrixOptions,
+    blocks: Blocks,
+    deduplication: crate::provenance::Deduplication,
+) -> Result<TileMatrix<'a>> {
+    tiles(cache, sizes, width, options, blocks, deduplication, true)
+}
+fn tiles<'a>(
+    cache: &Cache,
+    sizes: &'a [(String, u64)],
+    width: u64,
+    options: &MatrixOptions,
+    blocks: Blocks,
+    deduplication: crate::provenance::Deduplication,
+    spill: bool,
+) -> Result<TileMatrix<'a>> {
     validate_options(options)?;
     contig_lengths(sizes)?;
     if width == 0 {
@@ -349,7 +386,7 @@ pub fn tiles_from_cache<'a>(
     let mut provenance = crate::provenance::Provenance::new(options);
     provenance.source(cache, Some(sizes))?;
     provenance.deduplication = cache.resolved_deduplication(deduplication)?;
-    let (counts, barcodes) = collect(cache, nrows, None, blocks, |column, f| {
+    let hit = |column: &mut Accumulator, f: FragmentRef<'_>| {
         let &(offset, n) = offsets
             .get(f.contig)
             .filter(|(_, n)| *n >= f.end)
@@ -381,7 +418,14 @@ pub fn tiles_from_cache<'a>(
             }
         }
         Ok(())
-    })?;
+    };
+    let (counts, barcodes) = if spill {
+        let (body, cells) = spool(cache, nrows, None, blocks, hit)?;
+        (TileCounts::Spilled(body), cells)
+    } else {
+        let (counts, cells) = collect(cache, nrows, None, blocks, hit)?;
+        (TileCounts::Resident(counts), cells)
+    };
     Ok(TileMatrix {
         sizes,
         width,

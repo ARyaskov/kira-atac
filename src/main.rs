@@ -1094,14 +1094,8 @@ fn run(command: Command, limits: kira_scio::ReadLimits) -> Result<()> {
                     matrix::from_cache(&cache, &features, &options, None, blocks)?
                 }
                 (MatrixType::Tiles, None, Some(sizes), Some(width)) => {
-                    let tiles = matrix::tiles_from_cache(
-                        &cache,
-                        sizes,
-                        width,
-                        &options,
-                        blocks,
-                        deduplication,
-                    )?;
+                    let tiles =
+                        matrix::spool_tiles(&cache, sizes, width, &options, blocks, deduplication)?;
                     return match format {
                         MatrixFormat::Mex => tiles.write_mex(&out),
                         MatrixFormat::Atac | MatrixFormat::Arc => {
