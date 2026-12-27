@@ -11,7 +11,7 @@ use std::{
 
 mod scoring;
 
-pub use scoring::{Scoring, write_scores};
+pub use scoring::{Scoring, write_scores, write_scores_with_reader};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActivityRegion {

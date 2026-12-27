@@ -534,7 +534,7 @@ fn run(command: Command, limits: kira_scio::ReadLimits) -> Result<()> {
                 }
                 return write_directory(&out, |directory| {
                     let mut writer = BufWriter::new(File::create(directory.join("activity.mtx"))?);
-                    let features = gene_activity::write_scores(
+                    let features = gene_activity::write_scores_with_reader(
                         &cache,
                         context.bed6(&genes)?,
                         &sizes,
@@ -542,6 +542,7 @@ fn run(command: Command, limits: kira_scio::ReadLimits) -> Result<()> {
                         upstream,
                         &scoring,
                         &mut writer,
+                        |path| context.bed6(path),
                     )?;
                     writer.flush()?;
                     write_features(&directory.join("gene_regions.bed"), &features)?;

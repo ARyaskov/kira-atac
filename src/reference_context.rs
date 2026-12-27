@@ -92,6 +92,7 @@ impl ReferenceContext {
         for line in input(path)?.lines() {
             let line = line?;
             if !line.starts_with('#')
+                && line != "contig\tstart\tend\tgene_id\tweight"
                 && let Some((name, rest)) = line.split_once('\t')
             {
                 let target = self.0.get(name).map_or(name, String::as_str);

@@ -127,4 +127,39 @@ fn gene_scores_use_unique_assignments_alternative_tss_and_links() {
         assert!(metadata.contains("weighted_tn5_insertions"));
         assert!(metadata.contains(mode));
     }
+
+    fs::write(root.join("aliases.tsv"), "1\tchr1\n").unwrap();
+    for file in ["genes.bed", "tss.bed", "links.tsv"] {
+        let content = fs::read_to_string(root.join(file))
+            .unwrap()
+            .replace("chr1\t", "1\t");
+        let header = if file == "links.tsv" {
+            "contig\tstart\tend\tgene_id\tweight\n"
+        } else {
+            ""
+        };
+        fs::write(root.join(file), format!("{header}{content}")).unwrap();
+    }
+    cli(
+        root,
+        &[
+            base.as_slice(),
+            weighted.as_slice(),
+            &[
+                "--out",
+                "translated",
+                "--ambiguous-cuts",
+                "split",
+                "--contig-aliases",
+                "aliases.tsv",
+            ],
+        ]
+        .concat(),
+    );
+    for file in ["activity.mtx", "barcodes.tsv", "gene_regions.bed"] {
+        assert_eq!(
+            fs::read(root.join("translated").join(file)).unwrap(),
+            fs::read(root.join("divide").join(file)).unwrap(),
+        );
+    }
 }

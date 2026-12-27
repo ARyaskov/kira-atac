@@ -156,14 +156,17 @@ impl TargetSet {
 
     fn add_links(
         &mut self,
-        path: &Path,
+        reader: impl BufRead,
         genes: &[Gene],
         by_id: &HashMap<&str, usize>,
         sizes: &[(String, u64)],
     ) -> Result<()> {
         let lengths: HashMap<_, _> = sizes.iter().map(|(id, end)| (id.as_str(), *end)).collect();
-        for line in data_lines(annotation(path)?) {
+        for (index, line) in data_lines(reader).enumerate() {
             let (number, line) = line?;
+            if index == 0 && line == "contig\tstart\tend\tgene_id\tweight" {
+                continue;
+            }
             let fields: Vec<_> = line.split('\t').collect();
             let error = || invalid(format!("invalid cis-regulatory link on line {number}"));
             let &[contig, start, end, id, strength] = fields.as_slice() else {
@@ -200,11 +203,11 @@ impl TargetSet {
 fn transcription_starts(
     genes: &[Gene],
     by_id: &HashMap<&str, usize>,
-    path: Option<&Path>,
+    reader: Option<impl BufRead>,
 ) -> Result<Vec<Vec<u64>>> {
     let mut anchors: Vec<_> = genes.iter().map(|gene| vec![gene.tss]).collect();
-    if let Some(path) = path {
-        for line in data_lines(annotation(path)?) {
+    if let Some(reader) = reader {
+        for line in data_lines(reader) {
             let (number, line) = line?;
             let fields: Vec<_> = line.split('\t').collect();
             let format = || invalid(format!("invalid alternative TSS on line {number}"));
@@ -253,7 +256,24 @@ pub fn write_scores(
     region: ActivityRegion,
     upstream: u64,
     scoring: &Scoring,
+    writer: impl Write,
+) -> Result<Vec<Feature>> {
+    write_scores_with_reader(
+        cache, genes, sizes, region, upstream, scoring, writer, annotation,
+    )
+}
+
+/// Like write_scores, with a shared annotation reader for alternate starts and links.
+#[allow(clippy::too_many_arguments)]
+pub fn write_scores_with_reader(
+    cache: &Cache,
+    genes: impl BufRead,
+    sizes: &[(String, u64)],
+    region: ActivityRegion,
+    upstream: u64,
+    scoring: &Scoring,
     mut writer: impl Write,
+    auxiliary_reader: impl Fn(&Path) -> Result<Box<dyn BufRead>>,
 ) -> Result<Vec<Feature>> {
     if cache.metadata().coordinate_state != CoordinateState::Tn5Adjusted {
         return Err(invalid(
@@ -276,10 +296,15 @@ pub fn write_scores(
         .enumerate()
         .map(|(row, gene)| (gene.region.id.as_str(), row))
         .collect();
-    let tss = transcription_starts(&genes, &by_id, scoring.alternative_tss.as_deref())?;
+    let alternatives = scoring
+        .alternative_tss
+        .as_deref()
+        .map(&auxiliary_reader)
+        .transpose()?;
+    let tss = transcription_starts(&genes, &by_id, alternatives)?;
     let mut targets = TargetSet::new(&genes, &tss, region, upstream, sizes);
     if let Some(path) = &scoring.peak_gene_links {
-        targets.add_links(path, &genes, &by_id, sizes)?;
+        targets.add_links(auxiliary_reader(path)?, &genes, &by_id, sizes)?;
     }
     reference::check_overlap(
         cache,
