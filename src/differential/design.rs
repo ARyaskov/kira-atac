@@ -37,7 +37,7 @@ pub enum NbTest {
 }
 
 /// CLI options shared by the differential methods.
-#[derive(Args, Clone, Debug, Default)]
+#[derive(Args, Clone, Debug)]
 pub struct DifferentialDesign {
     /// Select one value of a pseudobulk grouping column. Repeat for several columns.
     #[arg(long, value_name = "FIELD=VALUE")]
@@ -78,6 +78,9 @@ pub struct DifferentialDesign {
     /// One stable peak ID per line for estimating library exposures.
     #[arg(long)]
     pub normalization_features: Option<PathBuf>,
+    /// Parallel workers for exact or Monte Carlo feature statistics.
+    #[arg(long, default_value_t = 1)]
+    pub permutation_threads: usize,
     /// NB test. Defaults to QL with estimated dispersion and LRT with fixed dispersion.
     #[arg(long, value_enum)]
     pub nb_test: Option<NbTest>,
@@ -87,6 +90,30 @@ pub struct DifferentialDesign {
     /// Fixed NB2 dispersion. By default estimate and moderate feature dispersions.
     #[arg(long)]
     pub dispersion: Option<f64>,
+}
+
+impl Default for DifferentialDesign {
+    fn default() -> Self {
+        Self {
+            stratum: Vec::new(),
+            donor_column: None,
+            paired: false,
+            batch_column: None,
+            covariate: Vec::new(),
+            design_out: None,
+            counts_out: None,
+            min_total_count: 0,
+            min_nonzero_samples: 0,
+            method: DifferentialMethod::Permutation,
+            exposure_column: None,
+            normalization: Normalization::TotalCount,
+            normalization_features: None,
+            permutation_threads: 1,
+            nb_test: None,
+            nb_dispersion: DispersionMethod::Pearson,
+            dispersion: None,
+        }
+    }
 }
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -101,6 +128,7 @@ pub(super) struct Comparison<'a> {
     pub rows: Vec<Sample<'a>>,
     pub covariate_names: &'a [String],
     normalization: String,
+    permutation_threads: usize,
     strata: BTreeMap<&'a str, &'a str>,
 }
 
@@ -173,6 +201,12 @@ impl<'a> Comparison<'a> {
         {
             return Err(invalid(
                 "pairing, batch adjustment, covariates, and dispersion require --method negative-binomial",
+            ));
+        }
+        if design.method == DifferentialMethod::NegativeBinomial && design.permutation_threads != 1
+        {
+            return Err(invalid(
+                "--permutation-threads requires the permutation method",
             ));
         }
         if design.exposure_column.is_some()
@@ -421,6 +455,7 @@ impl<'a> Comparison<'a> {
             rows,
             covariate_names: &design.covariate,
             normalization,
+            permutation_threads: design.permutation_threads,
             strata,
         })
     }
@@ -461,6 +496,7 @@ impl<'a> Comparison<'a> {
             Some(&self.contains_feature),
             Some(&exposures),
             options,
+            self.permutation_threads,
         )?;
         let floor = match combinations_within(conditions.len(), treated, options.permutations) {
             Some(assignments) => {

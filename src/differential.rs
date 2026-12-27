@@ -20,10 +20,11 @@
 
 use std::{f64::consts::LN_2, fmt, io::Write};
 
-use crate::{Error, Result, matrix::AccessibilityMatrix, resampling::PermutationRng};
+use crate::{Error, Result, matrix::AccessibilityMatrix};
 
 mod design;
 mod nb;
+mod permutation;
 mod size_factors;
 
 pub use design::{DifferentialDesign, DifferentialMethod, DispersionMethod, NbTest, analyze};
@@ -90,7 +91,7 @@ pub fn test(
         ));
     }
     let columns: Vec<_> = (0..conditions.len()).collect();
-    test_selected(matrix, &columns, conditions, None, None, options)
+    test_selected(matrix, &columns, conditions, None, None, options, 1)
 }
 
 fn test_selected(
@@ -100,6 +101,7 @@ fn test_selected(
     keep: Option<&[bool]>,
     exposures: Option<&[f64]>,
     options: &DifferentialOptions,
+    workers: usize,
 ) -> Result<Vec<DifferentialResult>> {
     if conditions.len() != columns.len() {
         return Err(Error::Invalid(
@@ -115,6 +117,12 @@ fn test_selected(
     if options.permutations == 0 || options.permutations == usize::MAX {
         return Err(Error::Invalid(
             "invalid differential permutation budget".into(),
+        ));
+    }
+
+    if !(1..=256).contains(&workers) {
+        return Err(Error::Invalid(
+            "permutation threads must be between 1 and 256".into(),
         ));
     }
 
@@ -171,38 +179,13 @@ fn test_selected(
             row.difference_log2_cpm1.abs() - 4.0 * f64::EPSILON * conditions.len() as f64 * scale
         })
         .collect();
-    let mut tails = vec![0usize; results.len()];
-
-    let mut labels = vec![false; conditions.len()];
-    let mut selected: Vec<_> = (0..treated).collect();
-    let mut sample_indices: Vec<_> = (0..conditions.len()).collect();
-    let mut generator = PermutationRng(options.seed);
-    for iteration in 0..permutations {
-        labels.fill(false);
-        match method {
-            PermutationMethod::Exact => {
-                if iteration > 0 {
-                    next_combination(&mut selected, labels.len());
-                }
-                for &column in &selected {
-                    labels[column] = true;
-                }
-            }
-            PermutationMethod::MonteCarlo => {
-                for index in 0..treated {
-                    let swap = index + generator.below(sample_indices.len() - index);
-                    sample_indices.swap(index, swap);
-                    labels[sample_indices[index]] = true;
-                }
-            }
-        }
-        summarize(&values, &labels, group_sizes, &mut means);
-        for (index, tail) in tails.iter_mut().enumerate() {
-            if (means[1][index] - means[0][index]).abs() >= thresholds[index] {
-                *tail += 1;
-            }
-        }
+    let tails = permutation::PermutationPlan {
+        method,
+        permutations,
+        seed: options.seed,
+        group_sizes,
     }
+    .count(&values, &thresholds, workers)?;
 
     // Random labelings are sampled with replacement. Include the observed
     // labeling once in addition to the random draws, as in Phipson and Smyth.
@@ -456,5 +439,51 @@ mod tests {
         assert_eq!(combinations_within(5, 2, 9), None);
         assert_eq!(combinations_within(5, 3, 10), Some(10));
         assert_eq!(combinations_within(usize::MAX, 999, usize::MAX - 1), None);
+    }
+
+    #[test]
+    fn label_blocks_match_worker_counts_beyond_the_first_block() {
+        let matrix = fixture(&[
+            [1, 2, 3, 4],
+            [5, 6, 7, 8],
+            [3, 0, 6, 3],
+            [4, 3, 2, 1],
+            [2, 3, 0, 3],
+            [2, 3, 3, 1],
+            [7, 1, 2, 2],
+            [8, 7, 2, 1],
+        ]);
+        let columns: Vec<_> = (0..8).collect();
+        let conditions = [false, false, false, false, true, true, true, true];
+        let keep = [true, false, true, true];
+        for permutations in [64, 100] {
+            let options = DifferentialOptions {
+                permutations,
+                seed: 111,
+                ..Default::default()
+            };
+            let serial = test_selected(
+                &matrix,
+                &columns,
+                &conditions,
+                Some(&keep),
+                None,
+                &options,
+                1,
+            )
+            .unwrap();
+            let parallel = test_selected(
+                &matrix,
+                &columns,
+                &conditions,
+                Some(&keep),
+                None,
+                &options,
+                3,
+            )
+            .unwrap();
+            assert_eq!(serial, parallel);
+            assert!(serial[0].permutations > 32);
+        }
     }
 }

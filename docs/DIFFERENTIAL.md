@@ -27,7 +27,10 @@ draws is 1/10,000.
 To apply condition-independent filtering, specify `--min-total-count` and
 `--min-nonzero-samples`. These thresholds use only the selected population.
 Feature filtering leaves the library totals unchanged. BH adjustment covers
-the retained hypotheses.
+the retained hypotheses. Use --permutation-threads to compute disjoint
+ranges of retained features concurrently. The same seeded or exact label
+sequence is sent in bounded blocks to all workers, and the output is
+independent of the worker count.
 
 ## Library normalization
 

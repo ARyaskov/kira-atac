@@ -72,4 +72,38 @@ fn permutation_prefilter_preserves_full_depth_and_bh_family() {
     assert!((value(5) - expected).abs() < 1e-12);
     assert!((value(6) - 1.0 / 3.0).abs() < 1e-12);
     assert_eq!(value(6), value(7));
+
+    let all_features = |threads: &str, budget: &str| {
+        let result = Command::new(env!("CARGO_BIN_EXE_kira-atac"))
+            .current_dir(root)
+            .args([
+                "differential",
+                "--allow-legacy",
+                "--input",
+                "pseudobulk",
+                "--metadata",
+                "samples.tsv",
+                "--contrast",
+                "condition,A,B",
+                "--permutation-threads",
+                threads,
+                "--permutations",
+                budget,
+                "--seed",
+                "841",
+                "--out",
+                "-",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    for budget in ["6", "5"] {
+        assert_eq!(all_features("1", budget), all_features("2", budget));
+    }
 }
