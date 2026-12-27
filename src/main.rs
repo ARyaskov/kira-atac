@@ -750,7 +750,13 @@ fn run(command: Command, limits: kira_scio::ReadLimits) -> Result<()> {
             let m = normalization::read_mex_limited(&input, limits)?;
             let gex = input.join("gex");
             write_directory(&out, |dir| {
-                kira_atac::tenx::export(&m, format, dir, gex.exists().then_some(gex.as_path()))
+                kira_atac::tenx::export_limited(
+                    &m,
+                    format,
+                    dir,
+                    gex.exists().then_some(gex.as_path()),
+                    limits,
+                )
             })?;
         }
         Command::Interchange(mut options) => {
@@ -1115,7 +1121,7 @@ fn run(command: Command, limits: kira_scio::ReadLimits) -> Result<()> {
             match format {
                 MatrixFormat::Mex => matrix.write_mex(&out)?,
                 MatrixFormat::Atac | MatrixFormat::Arc => write_directory(&out, |dir| {
-                    kira_atac::tenx::export(
+                    kira_atac::tenx::export_limited(
                         &matrix,
                         if matches!(format, MatrixFormat::Atac) {
                             kira_atac::tenx::Profile::Atac
@@ -1124,6 +1130,7 @@ fn run(command: Command, limits: kira_scio::ReadLimits) -> Result<()> {
                         },
                         dir,
                         None,
+                        limits,
                     )
                 })?,
                 MatrixFormat::MatrixMarket => {

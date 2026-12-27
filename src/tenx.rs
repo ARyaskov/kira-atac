@@ -445,6 +445,21 @@ pub fn export(
     dir: &Path,
     rna_dir: Option<&Path>,
 ) -> Result<()> {
+    export_limited(matrix, profile, dir, rna_dir, ReadLimits::default())
+}
+
+pub fn export_limited(
+    matrix: &AccessibilityMatrix,
+    profile: Profile,
+    dir: &Path,
+    rna_dir: Option<&Path>,
+    limits: ReadLimits,
+) -> Result<()> {
+    if matrix.features().len().max(matrix.barcodes().len()) > limits.max_axis_len
+        || matrix.values().len() > limits.max_entries
+    {
+        return Err(invalid("matrix exceeds the configured 10x export limits"));
+    }
     let provenance = matrix
         .provenance()
         .filter(|p| {
@@ -494,7 +509,7 @@ pub fn export(
                 }
             }
             let gex = if let Some(path) = rna_dir {
-                let data = reader(&path.join("matrix.mtx.gz"), Default::default())?
+                let data = reader(&path.join("matrix.mtx.gz"), limits)?
                     .read_typed::<u64>()
                     .map_err(numeric_error)?;
                 let labels = text(&path.join("features.tsv.gz"))?
@@ -502,6 +517,13 @@ pub fn export(
                     .collect::<std::io::Result<Vec<_>>>()?;
                 let gex = Gex { data, labels };
                 gex.check(matrix, profile)?;
+                if gex.labels.len() > limits.max_axis_len - matrix.features().len()
+                    || gex.data.matrix.values().len() > limits.max_entries - matrix.values().len()
+                {
+                    return Err(invalid(
+                        "combined ARC matrix exceeds the configured axis or entry limits",
+                    ));
+                }
                 Some(gex)
             } else {
                 None
