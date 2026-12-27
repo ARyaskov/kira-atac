@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 from scipy.optimize import brentq
+from scipy.stats import binomtest
 
 from check_differential_calibration import aggregate
 from check_moderated_power import MIN_NONZERO, PAIR_COUNTS, SCENARIOS, panel, report
@@ -126,9 +127,19 @@ def run(binary, root, pairs, scenario, replicate):
     return output, flags, profile_tests, digest
 
 
-def benchmark(binary, root, replicates, workers):
-    cases = [(pairs, scenario, replicate) for pairs in PAIR_COUNTS
-             for scenario in SCENARIOS for replicate in range(replicates)]
+def null_frequency(cohorts):
+    """Estimate the chance of at least one false discovery per independent cohort."""
+    events = sum(row["false_discoveries"] > 0 for row in cohorts)
+    interval = binomtest(events, len(cohorts)).proportion_ci(method="exact")
+    return dict(events=events, cohorts=len(cohorts), rate=events / len(cohorts),
+                interval_95=[interval.low, interval.high])
+
+
+def benchmark(binary, root, replicates, workers, null_validation=False):
+    scenarios = ("null", "outlier-null") if null_validation else SCENARIOS
+    start = 10000 if null_validation else 0
+    cases = [(pairs, scenario, replicate + start) for pairs in PAIR_COUNTS
+             for scenario in scenarios for replicate in range(replicates)]
 
     def evaluate(case):
         pairs, scenario, replicate = case
@@ -148,6 +159,11 @@ def benchmark(binary, root, replicates, workers):
             digests[name].append(digest)
     return {
         "replicates_per_scenario": replicates,
+        "first_replicate": 26100 + start,
+        "global_null": {
+            name: {method: null_frequency(cohorts) for method, cohorts in methods.items()}
+            for name, methods in panels.items() if name.endswith("-null")
+        },
         "panels": {
             name: {
                 method: {**aggregate(cohorts), "cohorts_with_false_calls":
@@ -166,11 +182,14 @@ def main():
     parser.add_argument("binary", type=lambda s: Path(s).resolve(strict=True))
     parser.add_argument("--replicates", type=int, default=8)
     parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--null-validation", action="store_true",
+                        help="Use a separate global-null panel starting at replicate 36100")
     args = parser.parse_args()
     if min(args.replicates, args.workers) < 1:
         parser.error("replicates and workers must be positive")
     with TemporaryDirectory(prefix="kira-atac-donor-guard-") as folder:
-        print(json.dumps(benchmark(args.binary, Path(folder), args.replicates, args.workers),
+        print(json.dumps(benchmark(args.binary, Path(folder), args.replicates, args.workers,
+                                   args.null_validation),
                          indent=2))
 
 

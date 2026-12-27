@@ -67,3 +67,35 @@ The contaminated global-null result leaves a substantial calibration
 gap. The reduction in false discoveries comes with a modest power
 cost on this panel. These measurements describe a specified assay
 contamination model and donor influence rule.
+
+## Independent global-null panel
+
+~~~sh
+python3 -B scripts/check_donor_guard.py target/debug/kira-atac \
+  --null-validation --replicates 64 --workers 4
+~~~
+
+Replicates 36100 through 36163 use fresh random streams for each design.
+The 384 input digests were unique and disjoint from the 96 above.
+Count each cohort once if any peak passes BH q <= 0.05. With no true
+signals, the cohort false discovery proportion is exactly this indicator.
+The last column gives pointwise 95% Clopper-Pearson intervals across
+independent simulated cohorts for the guarded method.
+
+| Pairs | Spikes | Moderated | Guarded | Guarded interval |
+| ---: | --- | ---: | ---: | ---: |
+| 4 | No | 8/64 | 6/64 | 3.5% to 19.3% |
+| 4 | Yes | 11/64 | 5/64 | 2.6% to 17.3% |
+| 8 | No | 9/64 | 9/64 | 6.6% to 25.0% |
+| 8 | Yes | 12/64 | 11/64 | 8.9% to 28.7% |
+| 16 | No | 3/64 | 3/64 | 1.0% to 13.1% |
+| 16 | Yes | 1/64 | 1/64 | 0.04% to 8.4% |
+
+At eight pairs both guarded intervals exclude 5% on the high side.
+The intervals have no simultaneous multiplicity adjustment. The guard
+alone cannot ensure nominal error control. The observed power gains
+at a common nominal threshold do not establish a gain at equal empirical
+FDR. The calibration failure also occurs without measurement spikes.
+Keep these modes exploratory. Confirmatory use needs calibration on
+independent, assay-matched nulls followed by power assessment at a
+prespecified validated operating point.

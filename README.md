@@ -155,7 +155,8 @@ For a two-sided design, review the experimental
 [moderated QL estimator](docs/MODERATED_QL.md),
 [power comparison](docs/MODERATED_POWER.md) and
 [donor influence check](docs/DONOR_GUARD_VALIDATION.md).
-Single-donor spikes can still inflate false discoveries.
+At eight pairs the guarded mode made discoveries in 9 of 64 clean
+global-null simulations at nominal 5% FDR. Keep moderation exploratory.
 
 ```sh
 kira-atac merge-matrices --input donor-a=matrix-a --input donor-b=matrix-b \

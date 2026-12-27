@@ -3,7 +3,9 @@
 `check_moderated_power.py` compares the original KIRA quasi-likelihood
 test, the moderated quasi-likelihood test, edgeR and DESeq2 on the same
 paired samples and feature counts. The comparison uses two-sided tests
-at BH q ≤ 0.05.
+at BH q ≤ 0.05. The [independent global-null panel](DONOR_GUARD_VALIDATION.md)
+found excess false discoveries at eight pairs even on clean counts.
+Interpret these comparisons at equal nominal thresholds only.
 
 ## Design
 
