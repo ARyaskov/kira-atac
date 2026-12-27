@@ -55,3 +55,28 @@ This comparison includes large differences in sequencing depth and
 statistical peak definitions. The scarce calls at reduced coverage
 motivate caution when applying these tests to shallow libraries.
 A full-depth cross-donor comparison on a common assembly remains open.
+
+## Non-peak background dispersion
+
+`check_local_overdispersion.py` uses left fragment ends from producer-negative
+barcodes on all autosomes. The analysis partitions each chromosome into
+disjoint 10 kb blocks. It excludes any block that overlaps a producer peak
+and tests counts in the central 500 bp. This is a diagnostic for the
+constant-rate assumption on an operational background. Some producer-negative
+barcodes can still contain true cells, and variation in mappability, sequence
+and accessibility can persist outside called peaks.
+
+```sh
+python3 scripts/check_local_overdispersion.py \
+  v1.fragments.tsv.gz v1.peaks.bed v1.singlecell.csv
+```
+
+The full v1 library contributed 981,828 left cuts across 172,512 covered
+background blocks, with 49,074 central cuts. The observed central fraction
+was 0.04998, close to the nominal fraction 0.05. The mean Pearson squared
+residual was 1.036, compared with the binomial expectation of 1. Of the
+tested blocks, 4,097 had exact nominal p <= 0.05 and 53 had p <= 0.001.
+Accounting for the discreteness of each block's test, the expected counts
+under the binomial model were 3,580 and 32. Adjacent blocks can have
+dependent coverage. This diagnostic does not calibrate the genome-wide
+FDR of peaks in true cells or estimate a general dispersion parameter.
