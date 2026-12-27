@@ -14,8 +14,37 @@ use crate::{Error, Result};
 mod selection;
 pub use selection::{CellFilters, select};
 
+/// Window and length conventions. Endpoint coordinates always follow the cache.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Profile {
+    #[default]
+    Native,
+    SignacFast,
+    Archr,
+}
+
+impl Profile {
+    pub fn windows(self) -> TssOptions {
+        match self {
+            Self::Native => TssOptions::default(),
+            Self::SignacFast => TssOptions {
+                center_radius: 500,
+                flank_start: 901,
+                flank_end: 1000,
+            },
+            Self::Archr => TssOptions {
+                center_radius: 50,
+                flank_start: 1901,
+                flank_end: 2000,
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct QcOptions {
+    pub profile: Profile,
     pub coordinates: CoordinateState,
     pub mitochondrial_contigs: Vec<String>,
     pub nucleosome_free_max: u64,
@@ -28,6 +57,7 @@ impl QcOptions {
     pub fn new(coordinates: CoordinateState) -> Self {
         Self {
             coordinates,
+            profile: Profile::Native,
             mitochondrial_contigs: Vec::new(),
             nucleosome_free_max: 147,
             mononucleosome_max: 294,
@@ -46,7 +76,7 @@ pub struct TssSite {
 
 /// Radius and flank distance bounds are inclusive. There is one central
 /// segment and two flanking segments. All units are bases.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct TssOptions {
     pub center_radius: u64,
     pub flank_start: u64,
@@ -275,6 +305,8 @@ impl CellQc {
 
 #[derive(Debug)]
 pub struct QcReport {
+    pub profile: Profile,
+    pub tss_windows: Option<TssOptions>,
     pub cells: Vec<CellQc>,
     pub fragment_lengths: BTreeMap<u64, u64>,
     /// Nonzero aggregate cut-site counts by strand-oriented offset.
@@ -400,6 +432,7 @@ pub fn compute_from<'a>(
         checked_add(fragment_lengths.entry(length).or_default(), 1)?;
         match thresholds.partition_point(|bound| *bound <= length) {
             0 => checked_add(&mut row.nucleosome_free_fragments, 1)?,
+            1 if options.profile == Profile::SignacFast && length == 147 => {}
             1 => checked_add(&mut row.mononucleosome_fragments, 1)?,
             2 => checked_add(&mut row.dinucleosome_fragments, 1)?,
             3 => checked_add(&mut row.trinucleosome_fragments, 1)?,
@@ -455,13 +488,30 @@ pub fn compute_from<'a>(
         }
     }
 
+    let mean_flank = if options.profile == Profile::SignacFast && !accumulators.is_empty() {
+        accumulators
+            .values()
+            .map(|c| c.row.tss_flank_insertions as f64)
+            .sum::<f64>()
+            / accumulators.len() as f64
+    } else {
+        0.
+    };
     let cells = accumulators
         .into_values()
         .map(|mut cell| {
             cell.row.accessible_peaks = cell.hit_peaks.map(|peaks| peaks.len());
             if let Some(index) = tss {
                 cell.row.tss_enrichment = ratio(cell.row.tss_center_insertions, index.center_bases)
-                    .zip(ratio(cell.row.tss_flank_insertions, index.flank_bases))
+                    .zip(
+                        ratio(cell.row.tss_flank_insertions, index.flank_bases).map(|flank| {
+                            if flank == 0. {
+                                mean_flank / index.flank_bases as f64
+                            } else {
+                                flank
+                            }
+                        }),
+                    )
                     .and_then(|(center, flank)| (flank > 0.0).then(|| center / flank));
             }
             cell.row
@@ -469,6 +519,8 @@ pub fn compute_from<'a>(
         .collect();
 
     Ok(QcReport {
+        profile: options.profile,
+        tss_windows: tss.map(|index| index.options),
         cells,
         fragment_lengths,
         tss_profile,

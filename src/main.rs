@@ -236,6 +236,8 @@ enum Command {
     FragmentStats(Files),
     /// Calculate per-cell fragment quality metrics from a KATAC cache.
     Qc {
+        #[arg(long, value_enum, default_value = "native")]
+        qc_profile: qc::Profile,
         #[arg(long)]
         contig_aliases: Option<PathBuf>,
         #[arg(long)]
@@ -252,12 +254,12 @@ enum Command {
         sizes: Option<PathBuf>,
         #[arg(long, value_delimiter = ',')]
         mitochondrial_contigs: Vec<String>,
-        #[arg(long, default_value_t = 50)]
-        tss_center_radius: u64,
-        #[arg(long, default_value_t = 900)]
-        tss_flank_start: u64,
-        #[arg(long, default_value_t = 1000)]
-        tss_flank_end: u64,
+        #[arg(long)]
+        tss_center_radius: Option<u64>,
+        #[arg(long)]
+        tss_flank_start: Option<u64>,
+        #[arg(long)]
+        tss_flank_end: Option<u64>,
     },
     /// Keep cells meeting a minimum fragment row count in a new cache.
     FilterCells {
@@ -461,6 +463,8 @@ enum Command {
 
 #[derive(Args)]
 struct RunFiles {
+    #[arg(long, value_enum, default_value = "native")]
+    qc_profile: qc::Profile,
     #[command(flatten)]
     blocks: matrix::Blocks,
     #[command(flatten)]
@@ -859,8 +863,10 @@ fn write_qc(directory: &Path, report: &qc::QcReport, metadata: &CacheMetadata) -
     output(&directory.join("summary.json"), |writer| {
         writeln!(
             writer,
-            "{{\"observed_barcodes\":{cells},\"fragment_rows\":{fragments},\"supporting_pairs\":{support},\"coordinate_state\":\"{}\"}}",
-            metadata.coordinate_state
+            "{{\"observed_barcodes\":{cells},\"fragment_rows\":{fragments},\"supporting_pairs\":{support},\"coordinate_state\":\"{}\",\"qc_profile\":{},\"tss_windows\":{}}}",
+            metadata.coordinate_state,
+            serde_json::json!(report.profile),
+            serde_json::json!(report.tss_windows)
         )?;
         Ok(())
     })?;
@@ -954,10 +960,11 @@ fn run_workflow(options: RunFiles) -> Result<()> {
             .as_ref()
             .map(|sites| {
                 reference::check_overlap(&cache, sites.iter().map(|f| f.contig.as_str()), "TSS")?;
-                TssIndex::new(sites, &sizes, TssOptions::default())
+                TssIndex::new(sites, &sizes, options.qc_profile.windows())
             })
             .transpose()?;
         let mut qc_options = QcOptions::new(options.coordinates);
+        qc_options.profile = options.qc_profile;
         if !options.cell_filters.mitochondrial_contigs.is_empty() {
             for name in &options.cell_filters.mitochondrial_contigs {
                 if !sizes.iter().any(|(contig, _)| contig == name) {
@@ -1435,6 +1442,7 @@ fn run(command: Command) -> Result<()> {
             })?;
         }
         Command::Qc {
+            qc_profile,
             contig_aliases,
             input: path,
             out,
@@ -1458,6 +1466,7 @@ fn run(command: Command) -> Result<()> {
                 check_regions(&cache, features, "blacklist")?;
             }
             let mut options = QcOptions::new(cache.metadata().coordinate_state);
+            options.profile = qc_profile;
             if !mitochondrial_contigs.is_empty() {
                 options.mitochondrial_contigs = mitochondrial_contigs;
             }
@@ -1477,9 +1486,10 @@ fn run(command: Command) -> Result<()> {
                     &sites,
                     &sizes,
                     TssOptions {
-                        center_radius: tss_center_radius,
-                        flank_start: tss_flank_start,
-                        flank_end: tss_flank_end,
+                        center_radius: tss_center_radius
+                            .unwrap_or(qc_profile.windows().center_radius),
+                        flank_start: tss_flank_start.unwrap_or(qc_profile.windows().flank_start),
+                        flank_end: tss_flank_end.unwrap_or(qc_profile.windows().flank_end),
                     },
                 )?)
             } else {
