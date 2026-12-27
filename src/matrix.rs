@@ -228,34 +228,6 @@ impl AccessibilityMatrix {
     }
 }
 
-pub(crate) fn validate_csc(
-    features: &[Feature],
-    barcodes: &[String],
-    offsets: &[usize],
-    rows: &[usize],
-    values_len: usize,
-) -> Result<()> {
-    validate_labels(features, barcodes)?;
-    if offsets.len().checked_sub(1) != Some(barcodes.len())
-        || offsets.first() != Some(&0)
-        || offsets.last() != Some(&values_len)
-        || rows.len() != values_len
-        || offsets.windows(2).any(|pair| pair[0] > pair[1])
-    {
-        return Err(Error::Invalid("inconsistent CSC dimensions".into()));
-    }
-    if offsets.windows(2).any(|pair| {
-        let column = &rows[pair[0]..pair[1]];
-        column.last().is_some_and(|row| *row >= features.len())
-            || column.windows(2).any(|pair| pair[0] >= pair[1])
-    }) {
-        return Err(Error::Invalid(
-            "CSC row indices must be in range and strictly increasing in each column".into(),
-        ));
-    }
-    Ok(())
-}
-
 pub(crate) fn validate_labels(features: &[Feature], barcodes: &[String]) -> Result<()> {
     let mut names = BTreeSet::new();
     for feature in features {
@@ -353,6 +325,10 @@ pub(crate) fn data_lines(reader: impl BufRead) -> impl Iterator<Item = Result<(u
 /// Read feature intervals from the first three BED columns. If a nonempty
 /// fourth column other than "." is present, it is the stable feature ID.
 pub fn read_bed(reader: impl BufRead) -> Result<Vec<Feature>> {
+    read_bed_ids(reader, None)
+}
+
+pub(crate) fn read_bed_ids(reader: impl BufRead, ids: Option<&[String]>) -> Result<Vec<Feature>> {
     let mut features = Vec::new();
     for result in data_lines(reader) {
         let (line_number, line) = result?;
@@ -371,16 +347,19 @@ pub fn read_bed(reader: impl BufRead) -> Result<Vec<Feature>> {
                 "invalid BED interval at line {line_number}"
             )));
         }
+        let assigned = ids.and_then(|names| names.get(features.len()));
         let id = match columns.next() {
             Some(id) if !id.is_empty() && id != "." => {
-                if !valid_label(id) {
+                if !valid_label(id) || assigned.is_some_and(|name| name != id) {
                     return Err(Error::Invalid(format!(
-                        "invalid BED name at line {line_number}"
+                        "invalid or conflicting BED name at line {line_number}"
                     )));
                 }
                 id.to_owned()
             }
-            _ => format!("{contig}:{start}-{end}"),
+            _ => assigned
+                .cloned()
+                .unwrap_or_else(|| format!("{contig}:{start}-{end}")),
         };
         features.push(Feature {
             id,

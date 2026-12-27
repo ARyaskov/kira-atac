@@ -9,7 +9,8 @@ use std::str::FromStr;
 
 use crate::fragment::buffered_input;
 use crate::matrix::{
-    AccessibilityMatrix, Feature, read_bed, valid_label, validate_csc, write_mex_bundle,
+    AccessibilityMatrix, Csc, Feature, numeric_error, read_bed_ids, validate_labels,
+    write_mex_bundle,
 };
 use crate::{Error, Result};
 
@@ -150,7 +151,7 @@ impl TfidfParameters {
                 ),
             });
         }
-        validate_csc(&features, &[], &[0], &[], 0)?;
+        validate_labels(&features, &[])?;
         Ok(Self {
             options,
             features,
@@ -163,13 +164,14 @@ impl TfidfParameters {
 pub struct NormalizedMatrix {
     features: Vec<Feature>,
     barcodes: Vec<String>,
-    offsets: Vec<usize>,
-    rows: Vec<usize>,
-    values: Vec<f64>,
+    data: Csc<f64>,
     parameters: Option<TfidfParameters>,
 }
 
 impl NormalizedMatrix {
+    pub fn view(&self) -> kira_matrix::SparseView<'_, f64> {
+        self.data.view()
+    }
     pub fn features(&self) -> &[Feature] {
         &self.features
     }
@@ -179,15 +181,15 @@ impl NormalizedMatrix {
     }
 
     pub fn column_offsets(&self) -> &[usize] {
-        &self.offsets
+        self.data.offsets()
     }
 
     pub fn row_indices(&self) -> &[usize] {
-        &self.rows
+        self.data.rows()
     }
 
     pub fn values(&self) -> &[f64] {
-        &self.values
+        self.view().data()
     }
 
     pub fn parameters(&self) -> Option<&TfidfParameters> {
@@ -201,16 +203,16 @@ impl NormalizedMatrix {
             "{} {} {}",
             self.features.len(),
             self.barcodes.len(),
-            self.values.len()
+            self.values().len()
         )?;
-        for (cell, offsets) in self.offsets.windows(2).enumerate() {
-            for entry in offsets[0]..offsets[1] {
+        for (cell, offsets) in self.view().indptr().windows(2).enumerate() {
+            for entry in offsets[0] as usize..offsets[1] as usize {
                 writeln!(
                     writer,
                     "{} {} {:e}",
-                    self.rows[entry] + 1,
+                    u64::from(self.view().indices()[entry]) + 1,
                     cell + 1,
-                    self.values[entry]
+                    self.values()[entry]
                 )?;
             }
         }
@@ -375,9 +377,13 @@ fn apply_tfidf(
     Ok(NormalizedMatrix {
         features: matrix.features().to_vec(),
         barcodes: matrix.barcodes().to_vec(),
-        rows,
-        offsets,
-        values,
+        data: Csc::new(
+            matrix.features().len(),
+            matrix.barcodes().len(),
+            offsets.into_iter().map(|x| x as u64).collect(),
+            rows.into_iter().map(|x| x as u32).collect(),
+            values,
+        )?,
         parameters: Some(parameters),
     })
 }
@@ -385,118 +391,67 @@ fn apply_tfidf(
 struct MexData<T> {
     features: Vec<Feature>,
     barcodes: Vec<String>,
-    offsets: Vec<usize>,
-    rows: Vec<usize>,
+    offsets: Vec<u64>,
+    rows: Vec<u32>,
     values: Vec<T>,
 }
 
-fn read_mex_values<T: Copy + FromStr>(
-    dir: &Path,
-    field: &str,
-    valid_value: impl Fn(T) -> bool,
-) -> Result<MexData<T>> {
-    let open = |name| buffered_input(File::open(dir.join(name))?);
-    let mut features = read_bed(open("peaks.bed")?)?;
-    let barcodes: Vec<_> = open("barcodes.tsv.gz")?
-        .lines()
-        .collect::<std::io::Result<_>>()?;
-    let mut feature_lines = open("features.tsv.gz")?.lines();
-    for feature in &mut features {
-        let line = feature_lines
-            .next()
-            .ok_or_else(|| Error::Invalid("missing MEX feature identity".into()))??;
-        let mut fields = line.split('\t');
-        let id = fields.next().filter(|value| valid_label(value));
-        if let (Some(id), Some(_), Some("Peaks")) = (id, fields.next(), fields.next()) {
-            feature.id = id.to_owned();
-        } else {
-            return Err(Error::Invalid("expected a Peaks feature in MEX".into()));
-        }
-    }
-    if feature_lines.next().transpose()?.is_some() {
-        return Err(Error::Invalid("extra MEX feature identities".into()));
-    }
-
-    let mut lines = open("matrix.mtx.gz")?.lines();
+fn read_mex_values<T: kira_scio::Scalar>(dir: &Path, field: &str) -> Result<MexData<T>> {
+    let path = dir.join("matrix.mtx.gz");
     let expected = format!("%%MatrixMarket matrix coordinate {field} general");
-    if lines.next().transpose()?.as_deref() != Some(expected.as_str()) {
+    if buffered_input(File::open(&path)?)?
+        .lines()
+        .next()
+        .transpose()?
+        .as_deref()
+        != Some(&expected)
+    {
         return Err(Error::Invalid(format!(
             "expected Matrix Market coordinate {field} general"
         )));
     }
-    let mut lines = lines.filter_map(|line| match line {
-        Ok(line) if line.starts_with('%') || line.trim().is_empty() => None,
-        result => Some(result),
-    });
-    let invalid = || Error::Invalid("invalid MEX matrix dimensions or entry".into());
-    let dimensions = lines.next().transpose()?.ok_or_else(invalid)?;
-    let columns: Vec<usize> = dimensions
-        .split_ascii_whitespace()
-        .map(str::parse)
-        .collect::<std::result::Result<_, _>>()
-        .map_err(|_| invalid())?;
-    let [nrows, ncols, nnz] = columns.as_slice() else {
-        return Err(invalid());
-    };
-    if *nrows != features.len() || *ncols != barcodes.len() {
-        return Err(invalid());
+    let input = kira_scio::Reader::new(path)
+        .require_feature_types(true)
+        .with_qc(kira_scio::QcOptions::sums_only())
+        .read_typed::<T>()
+        .map_err(numeric_error)?;
+    let meta = input.metadata;
+    if !meta.report.is_clean()
+        || !meta
+            .feature_types
+            .as_ref()
+            .is_some_and(|types| types.len() == meta.n_genes && types.iter().all(|t| t == "Peaks"))
+    {
+        return Err(Error::Invalid(
+            "expected a canonical Peaks MEX without repairs".into(),
+        ));
     }
-
-    let mut entries = Vec::new();
-    for result in lines {
-        let line = result?;
-        let mut fields = line.split_ascii_whitespace();
-        let row = mex_index(fields.next(), *nrows);
-        let cell = mex_index(fields.next(), *ncols);
-        let value = fields
-            .next()
-            .and_then(|value| value.parse::<T>().ok())
-            .filter(|value| valid_value(*value));
-        let (Some(row), Some(cell), Some(value), None) = (row, cell, value, fields.next()) else {
-            return Err(invalid());
-        };
-        if entries.len() == *nnz {
-            return Err(invalid());
-        }
-        entries.push((cell, row, value));
+    let features = read_bed_ids(
+        buffered_input(File::open(dir.join("peaks.bed"))?)?,
+        Some(&meta.gene_ids),
+    )?;
+    if features.len() != meta.n_genes || meta.gene_ids.len() != meta.n_genes {
+        return Err(Error::Invalid("MEX and BED dimensions differ".into()));
     }
-    if entries.len() != *nnz {
-        return Err(invalid());
+    let (offsets, rows, values) = input.matrix.into_parts();
+    if values.iter().any(|&v| !v.is_finite() || v <= T::default()) {
+        return Err(Error::Invalid(
+            "expected finite positive MEX entries".into(),
+        ));
     }
-    entries.sort_unstable_by_key(|&(cell, row, _)| (cell, row));
-    let mut offsets = vec![0; barcodes.len() + 1];
-    let mut rows = Vec::with_capacity(entries.len());
-    let mut values = Vec::with_capacity(entries.len());
-    for (cell, row, value) in entries {
-        offsets[cell + 1] += 1;
-        rows.push(row);
-        values.push(value);
-    }
-    for i in 1..offsets.len() {
-        offsets[i] += offsets[i - 1];
-    }
-    validate_csc(&features, &barcodes, &offsets, &rows, values.len())?;
     Ok(MexData {
         features,
-        barcodes,
+        barcodes: meta.barcodes,
         offsets,
         rows,
         values,
     })
 }
 
-fn mex_index(field: Option<&str>, dimension: usize) -> Option<usize> {
-    field?
-        .parse::<usize>()
-        .ok()?
-        .checked_sub(1)
-        .filter(|&index| index < dimension)
-}
-
 /// Read a peak MEX bundle with integer Matrix Market, feature IDs and BED.
 pub fn read_mex(dir: &Path) -> Result<AccessibilityMatrix> {
-    let data = read_mex_values(dir, "integer", |value: u64| value > 0)?;
-    AccessibilityMatrix::from_csc(
+    let data = read_mex_values::<u64>(dir, "integer")?;
+    AccessibilityMatrix::from_compact(
         data.features,
         data.barcodes,
         data.offsets,
@@ -507,7 +462,8 @@ pub fn read_mex(dir: &Path) -> Result<AccessibilityMatrix> {
 
 /// Read a real-valued normalized MEX bundle. Its parameter table is optional.
 pub fn read_normalized_mex(dir: &Path) -> Result<NormalizedMatrix> {
-    let data = read_mex_values(dir, "real", |value: f64| value.is_finite() && value > 0.0)?;
+    let data = read_mex_values::<f64>(dir, "real")?;
+    validate_labels(&data.features, &data.barcodes)?;
     let parameters = match File::open(dir.join("tfidf_parameters.tsv")) {
         Ok(file) => {
             let parameters = TfidfParameters::read(buffered_input(file)?)?;
@@ -522,11 +478,15 @@ pub fn read_normalized_mex(dir: &Path) -> Result<NormalizedMatrix> {
         Err(error) => return Err(error.into()),
     };
     Ok(NormalizedMatrix {
+        data: Csc::new(
+            data.features.len(),
+            data.barcodes.len(),
+            data.offsets,
+            data.rows,
+            data.values,
+        )?,
         features: data.features,
         barcodes: data.barcodes,
-        offsets: data.offsets,
-        rows: data.rows,
-        values: data.values,
         parameters,
     })
 }
@@ -689,9 +649,10 @@ struct SparseOperator<'a> {
 impl SparseOperator<'_> {
     fn multiply(&self, x: &[f64]) -> Vec<f64> {
         let mut y = vec![0.0; self.matrix.features.len()];
-        for (column, boundaries) in self.matrix.offsets.windows(2).enumerate() {
+        for (column, boundaries) in self.matrix.column_offsets().windows(2).enumerate() {
             for entry in boundaries[0]..boundaries[1] {
-                y[self.matrix.rows[entry]] += x[column] * (self.matrix.values[entry] / self.scale);
+                y[self.matrix.row_indices()[entry]] +=
+                    x[column] * (self.matrix.values()[entry] / self.scale);
             }
         }
         y
@@ -699,12 +660,13 @@ impl SparseOperator<'_> {
 
     fn transpose_multiply(&self, x: &[f64]) -> Vec<f64> {
         self.matrix
-            .offsets
+            .column_offsets()
             .windows(2)
             .map(|boundaries| {
                 (boundaries[0]..boundaries[1])
                     .map(|entry| {
-                        x[self.matrix.rows[entry]] * (self.matrix.values[entry] / self.scale)
+                        x[self.matrix.row_indices()[entry]]
+                            * (self.matrix.values()[entry] / self.scale)
                     })
                     .sum()
             })
@@ -822,7 +784,7 @@ pub fn lsi(matrix: &NormalizedMatrix, options: &LsiOptions) -> Result<LsiResult>
             "LSI numerical workspace exceeds configured memory limit".into(),
         ));
     }
-    let scale = matrix.values.iter().copied().fold(0.0, f64::max);
+    let scale = matrix.values().iter().copied().fold(0.0, f64::max);
     if scale == 0.0 {
         return Err(Error::Invalid("LSI requires a nonzero matrix".into()));
     }
@@ -932,7 +894,8 @@ mod tests {
     use super::*;
 
     fn example() -> Result<AccessibilityMatrix> {
-        let features = read_bed("chr1\t5\t7\tf0\nchr1\t7\t8\tf1\nchr2\t0\t2\tf2\n".as_bytes())?;
+        let features =
+            crate::matrix::read_bed("chr1\t5\t7\tf0\nchr1\t7\t8\tf1\nchr2\t0\t2\tf2\n".as_bytes())?;
         // Column A: [1, 0, 0]. Column B: [3, 1, 0]. Column C: [0, 0, 0].
         AccessibilityMatrix::from_csc(
             features,
@@ -1050,6 +1013,47 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn typed_mex_preserves_large_counts_and_rejects_repairs() -> Result<()> {
+        use flate2::{Compression, write::GzEncoder};
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join("test");
+        let matrix = AccessibilityMatrix::from_compact(
+            crate::matrix::read_bed(&b"chr1\t0\t5\tp\n"[..])?,
+            vec!["a".into()],
+            vec![0, 1],
+            vec![0],
+            vec![(1 << 53) + 1],
+        )?;
+        matrix.write_mex(&dir)?;
+        assert_eq!(read_mex(&dir)?.values(), &[(1 << 53) + 1]);
+        std::fs::write(dir.join("peaks.bed"), "chr1\t0\t5\tother\n")?;
+        assert!(read_mex(&dir).is_err());
+        std::fs::write(dir.join("peaks.bed"), "chr1\t0\t5\tp\n")?;
+        for kind in ["Gene Expression", "Peaks"] {
+            let mut gz = GzEncoder::new(
+                File::create(dir.join("features.tsv.gz"))?,
+                Compression::default(),
+            );
+            writeln!(gz, "p\tp\t{kind}")?;
+            gz.finish()?;
+            assert_eq!(read_mex(&dir).is_ok(), kind == "Peaks");
+        }
+        for body in ["1 1 1\n1 1 0\n", "1 1 2\n1 1 1\n1 1 2\n"] {
+            let mut gz = GzEncoder::new(
+                File::create(dir.join("matrix.mtx.gz"))?,
+                Compression::default(),
+            );
+            write!(
+                gz,
+                "%%MatrixMarket matrix coordinate integer general\n{body}"
+            )?;
+            gz.finish()?;
+            assert!(read_mex(&dir).is_err());
+        }
+        Ok(())
+    }
+
     fn analytic_lsi_matrix() -> Result<NormalizedMatrix> {
         let integer = example()?;
         // [[3, 3, 0], [0, 0, 2], [0, 0, 1]] has singular values sqrt(18), sqrt(5), 0.
@@ -1057,9 +1061,13 @@ mod tests {
         Ok(NormalizedMatrix {
             features: integer.features().to_vec(),
             barcodes: integer.barcodes().to_vec(),
-            offsets: vec![0, 1, 2, 4],
-            rows: vec![0, 0, 1, 2],
-            values: vec![3.0, 3.0, 2.0, 1.0],
+            data: Csc::new(
+                3,
+                3,
+                vec![0, 1, 2, 4],
+                vec![0, 0, 1, 2],
+                vec![3., 3., 2., 1.],
+            )?,
             parameters: None,
         })
     }

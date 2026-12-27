@@ -27,6 +27,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 flate2 = "1.1.11"
 kira-bam = "0.6.0"
 kira-matrix = { version = "0.1.0", default-features = false, features = ["kira", "linalg"] }
+kira-scio = "0.4.1"
 memmap2 = "0.9.12"
 noodles-sam = "0.93.0"
 tempfile = "3.27.0"
