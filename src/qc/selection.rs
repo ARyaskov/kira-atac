@@ -22,6 +22,16 @@ pub struct CellFilters {
     /// Maximum Benjamini-Yekutieli adjusted p-value for empirical calls (default 0.05).
     #[arg(long, requires = "background_barcodes")]
     pub cell_call_max_q: Option<f64>,
+    /// Number of equal-width depth bins per doubling of depth (default 1).
+    #[arg(long, requires = "background_barcodes")]
+    pub cell_call_depth_bins_per_octave: Option<u32>,
+    /// Compare candidates only to controls with the same fragment depth.
+    #[arg(
+        long,
+        requires = "background_barcodes",
+        conflicts_with = "cell_call_depth_bins_per_octave"
+    )]
+    pub cell_call_exact_depth: bool,
     /// Minimum fragment-body FRiP on a 0 to 1 scale.
     #[arg(long)]
     pub min_frip: Option<f64>,
@@ -55,7 +65,8 @@ fn invalid(message: impl Into<String>) -> Error {
     Error::Invalid(message.into())
 }
 
-fn barcode_list(path: &Path) -> Result<HashSet<String>> {
+/// Load a duplicate-free list of exact barcode identifiers.
+pub fn read_barcode_list(path: &Path) -> Result<HashSet<String>> {
     let reader = buffered_input(File::open(path)?)?;
     let mut barcodes = HashSet::new();
     for (line, barcode) in reader.lines().enumerate() {
@@ -88,7 +99,7 @@ fn barcode_list(path: &Path) -> Result<HashSet<String>> {
 }
 
 fn load_list(path: Option<&Path>) -> Result<Option<HashSet<String>>> {
-    path.map(barcode_list).transpose()
+    path.map(read_barcode_list).transpose()
 }
 
 fn validate(report: &QcReport, filters: &CellFilters, min_tss: Option<f64>) -> Result<()> {
@@ -122,6 +133,19 @@ fn validate(report: &QcReport, filters: &CellFilters, min_tss: Option<f64>) -> R
     if filters.cell_call_max_q.is_some() && filters.background_barcodes.is_none() {
         return Err(invalid(
             "a cell calling q-value requires background barcodes",
+        ));
+    }
+    if filters.cell_call_depth_bins_per_octave == Some(0) {
+        return Err(invalid("cell call depth bins per octave must be positive"));
+    }
+    if filters.cell_call_exact_depth && filters.cell_call_depth_bins_per_octave.is_some() {
+        return Err(invalid("choose exact depth or bins per octave"));
+    }
+    if (filters.cell_call_exact_depth || filters.cell_call_depth_bins_per_octave.is_some())
+        && filters.background_barcodes.is_none()
+    {
+        return Err(invalid(
+            "cell call depth matching requires background barcodes",
         ));
     }
     if filters.exclude_doublets
@@ -189,8 +213,14 @@ impl Score {
             .cmp(&(u128::from(other.in_peaks) * u128::from(self.fragments)))
     }
 
-    fn depth_bin(self) -> u32 {
-        self.fragments.ilog2()
+    fn depth_bin(self, bins_per_octave: Option<u32>) -> u64 {
+        let Some(bins) = bins_per_octave else {
+            return self.fragments;
+        };
+        let octave = self.fragments.ilog2();
+        let lower = 1_u64 << octave;
+        let subbin = u128::from(self.fragments - lower) * u128::from(bins) / u128::from(lower);
+        u64::from(octave) * u64::from(bins) + subbin as u64
     }
 }
 
@@ -201,11 +231,17 @@ struct CallEvidence {
     q: Option<f64>,
 }
 
+struct CallCalibration {
+    evidence: Vec<CallEvidence>,
+    minimum_attainable_q: Option<f64>,
+}
+
 fn background_evidence(
     cells: &[CellQc],
     background: &HashSet<String>,
-) -> Result<Vec<CallEvidence>> {
-    let mut calibration = BTreeMap::<u32, Vec<Score>>::new();
+    bins_per_octave: Option<u32>,
+) -> Result<CallCalibration> {
+    let mut calibration = BTreeMap::<u64, Vec<Score>>::new();
     for cell in cells
         .iter()
         .filter(|cell| background.contains(&cell.barcode))
@@ -213,7 +249,7 @@ fn background_evidence(
         let score =
             Score::for_cell(cell).ok_or_else(|| invalid("background FRiP is unavailable"))?;
         calibration
-            .entry(score.depth_bin())
+            .entry(score.depth_bin(bins_per_octave))
             .or_default()
             .push(score);
     }
@@ -228,12 +264,13 @@ fn background_evidence(
 
     let mut evidence = vec![CallEvidence::default(); cells.len()];
     let mut tests = Vec::new();
+    let mut attainable_ranks = BTreeMap::<usize, usize>::new();
     for (index, cell) in cells.iter().enumerate() {
         if background.contains(&cell.barcode) {
             continue;
         }
         if let Some(score) = Score::for_cell(cell)
-            && let Some(scores) = calibration.get(&score.depth_bin())
+            && let Some(scores) = calibration.get(&score.depth_bin(bins_per_octave))
         {
             let lower = scores.partition_point(|control| control.cmp(&score).is_lt());
             evidence[index] = CallEvidence {
@@ -243,11 +280,26 @@ fn background_evidence(
             };
         }
         tests.push((index, evidence[index].p.unwrap_or(1.0)));
+        *attainable_ranks
+            .entry(evidence[index].background_count)
+            .or_default() += 1;
     }
 
     tests.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
     let m = tests.len();
     let harmonic = (1..=m).map(|k| 1.0 / k as f64).sum::<f64>();
+    let mut attainable_rank = 0;
+    let mut minimum_attainable_q = None::<f64>;
+    // Rank the smallest possible p-values in the same BY universe. Candidate
+    // p-values have floors 1 / (B + 1); untestable candidates count as p = 1.
+    for (controls, candidates) in attainable_ranks.into_iter().rev() {
+        attainable_rank += candidates;
+        if controls != 0 {
+            let q =
+                (m as f64 * harmonic / (attainable_rank as f64 * (1.0 + controls as f64))).min(1.0);
+            minimum_attainable_q = Some(minimum_attainable_q.map_or(q, |best| best.min(q)));
+        }
+    }
     let mut adjusted = 1.0_f64;
     for (rank, (index, p)) in tests.into_iter().enumerate().rev() {
         adjusted = adjusted.min(p * m as f64 * harmonic / (rank + 1) as f64);
@@ -255,7 +307,10 @@ fn background_evidence(
             evidence[index].q = Some(adjusted);
         }
     }
-    Ok(evidence)
+    Ok(CallCalibration {
+        evidence,
+        minimum_attainable_q,
+    })
 }
 
 fn check_metric(
@@ -362,11 +417,28 @@ pub fn select(
     let called_threshold = background
         .as_ref()
         .map(|_| filters.cell_call_max_q.unwrap_or(0.05));
-    let evidence = background
+    let bins_per_octave = if filters.cell_call_exact_depth {
+        None
+    } else {
+        Some(filters.cell_call_depth_bins_per_octave.unwrap_or(1))
+    };
+    let calibration = background
         .as_ref()
-        .map(|list| background_evidence(&report.cells, list))
+        .map(|list| background_evidence(&report.cells, list, bins_per_octave))
         .transpose()?;
-    let calling = whitelist.is_some() || evidence.is_some();
+    let minimum_attainable_q = calibration
+        .as_ref()
+        .and_then(|result| result.minimum_attainable_q);
+    if let Some(threshold) = called_threshold {
+        match minimum_attainable_q {
+            Some(floor) if floor > threshold => eprintln!(
+                "warning: empirical cell calling cannot reach q <= {threshold} with these controls (minimum attainable q: {floor})"
+            ),
+            None => eprintln!("warning: no cell candidates have depth-matched background controls"),
+            _ => {}
+        }
+    }
+    let calling = whitelist.is_some() || calibration.is_some();
     let doublet_detection = doublets.is_some() || filters.flag_doublets_above_fragments.is_some();
     let present = |list: &Option<HashSet<String>>| {
         list.as_ref().map(|entries| {
@@ -406,7 +478,7 @@ pub fn select(
             min_fragments,
             min_tss_enrichment,
         );
-        let criterion = evidence.as_ref().map(|scores| scores[index]);
+        let criterion = calibration.as_ref().map(|result| result.evidence[index]);
         let called = if let Some(entries) = &whitelist {
             let called = entries.contains(&cell.barcode);
             if !called {
@@ -518,6 +590,15 @@ pub fn select(
             json(unmatched(&doublets, doublet_list_observed)),
         ),
         ("cell_call_max_q", json(called_threshold)),
+        ("cell_call_minimum_attainable_q", json(minimum_attainable_q)),
+        (
+            "cell_call_depth_bins_per_octave",
+            json(called_threshold.and(bins_per_octave)),
+        ),
+        (
+            "cell_call_exact_depth",
+            json(called_threshold.map(|_| filters.cell_call_exact_depth)),
+        ),
         ("min_fragments", min_fragments.to_string()),
         ("min_tss_enrichment", json(min_tss_enrichment)),
         ("min_frip", json(filters.min_frip)),
@@ -572,7 +653,11 @@ mod tests {
             .map(|(index, candidate)| {
                 let mut background = background_names.clone();
                 background.remove(&candidate.barcode);
-                Ok(background_evidence(&cells, &background)?[index].p.unwrap())
+                Ok(
+                    background_evidence(&cells, &background, Some(1))?.evidence[index]
+                        .p
+                        .unwrap(),
+                )
             })
             .collect::<Result<Vec<_>>>()?;
         let upper_ranks = [6, 5, 4, 4, 2, 1];

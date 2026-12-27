@@ -229,3 +229,59 @@ fn explicit_callset_with_no_barcode_match_cannot_publish_a_matrix() {
     );
     assert!(!root.join("out").exists());
 }
+
+#[test]
+fn depth_matching_reports_the_by_floor_and_rejects_unmatched_depths() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let mut fragments = String::new();
+    let mut background = String::new();
+    for (barcode, start, depth) in [
+        ("background-a", 100, 8),
+        ("background-b", 100, 8),
+        ("matched", 0, 8),
+        ("unmatched", 0, 15),
+    ] {
+        for position in start..start + depth {
+            fragments.push_str(&format!(
+                "chr1\t{position}\t{}\t{barcode}\t1\n",
+                position + 1
+            ));
+        }
+        if barcode.starts_with("background") {
+            background.push_str(&format!("{barcode}\n"));
+        }
+    }
+    write_inputs(root, fragments);
+    fs::write(root.join("background.tsv"), background).unwrap();
+    let result = workflow(
+        root,
+        &[
+            "--background-barcodes",
+            "background.tsv",
+            "--cell-call-exact-depth",
+        ],
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(String::from_utf8_lossy(&result.stderr).contains("cannot reach q <= 0.05"));
+    let report = root.join("out/qc");
+    let summary: serde_json::Value =
+        serde_json::from_slice(&fs::read(report.join("cell_selection.json")).unwrap()).unwrap();
+    // Two hypotheses and only one testable candidate. The exact-depth p-value
+    // floor is 1/3 and its BY multiplier at rank one is 2 * H_2 = 3.
+    assert_eq!(summary["cell_call_minimum_attainable_q"], 1.0);
+    assert_eq!(summary["cell_call_exact_depth"], true);
+    let decisions = fs::read_to_string(report.join("barcode_decisions.tsv")).unwrap();
+    assert!(
+        decisions.contains(
+            "unmatched\tNA\tfalse\tNA\tNA\t0\tNA\tNA\tunavailable_depth_matched_background"
+        )
+    );
+    assert!(decisions.contains(
+        "matched\tfalse\tfalse\tNA\tNA\t2\t0.3333333333333333\t1\tbelow_cell_call_significance"
+    ));
+}

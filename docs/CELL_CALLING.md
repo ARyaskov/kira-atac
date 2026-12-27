@@ -36,6 +36,15 @@ report an unavailable result. Calls satisfy `q <= --cell-call-max-q` (default 0.
 A finite control set puts a lower bound of `1 / (1 + B)` on its p-values.
 Small control sets and low-signal cells can have limited power.
 
+Use `--cell-call-exact-depth` to require identical FRiP denominators,
+or set `--cell-call-depth-bins-per-octave` above one to split each
+doubling interval into narrower fixed bins. Declare the depth policy
+before inspecting enrichment. Narrow bins can leave fewer eligible controls.
+The report records the chosen policy and an optimistic lower bound on
+attainable BY-adjusted p-values computed from all candidate-specific
+control counts. The CLI warns when no candidate can attain the requested
+threshold, even before considering the observed FRiP scores.
+
 This is one assay-conditional outlier test. Biological sensitivity and
 specificity require validation on a held-out experiment. Cell Ranger's
 mixture calling, multi-assay inference, and demultiplexing follow their own
