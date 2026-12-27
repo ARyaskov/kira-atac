@@ -334,6 +334,25 @@ fn repeated_barcodes_stay_separate_through_sample_comparison() {
         "--out",
         path(&result),
     ]);
+    let table = groups.join("groups.tsv");
+    let stale = fs::read_to_string(&table)
+        .unwrap()
+        .replace("\tA\t", "\tX\t");
+    fs::write(&table, stale).unwrap();
+    let failure = cli(&[
+        "differential",
+        "--input",
+        path(&groups),
+        "--metadata",
+        path(&samples),
+        "--contrast",
+        "condition,treated,control",
+        "--allow-legacy",
+        "--out",
+        "-",
+    ]);
+    assert!(!failure.status.success());
+    assert!(String::from_utf8_lossy(&failure.stderr).contains("groups.tsv disagrees"));
     let result = fs::read_to_string(result).unwrap();
     for (name, line) in ["a", "b"].into_iter().zip(result.lines().skip(1)) {
         let columns = line.split('\t').collect::<Vec<_>>();

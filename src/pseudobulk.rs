@@ -10,6 +10,12 @@ use crate::{
     matrix::{AccessibilityMatrix, data_lines, valid_label},
 };
 
+use sha2::{Digest, Sha256};
+/// Bind the exact TSV bytes, including row identifiers and column order.
+pub fn groups_digest(bytes: &[u8]) -> String {
+    crate::reference::finish(Sha256::new().chain_update(bytes))
+}
+
 pub struct Metadata {
     headers: Vec<String>,
     rows: HashMap<String, Vec<String>>,
@@ -203,7 +209,19 @@ pub fn aggregate_assigned(
         .take(nnz)
         .map(|i| u32::try_from(i).map_err(crate::matrix::numeric_error))
         .collect::<Result<Vec<_>>>()?;
-    let group_ids = (1..=groups.len()).map(|n| format!("group-{n}")).collect();
+    let group_ids = groups
+        .iter()
+        .map(|(key, _)| {
+            let mut hash = Sha256::new();
+            for (name, value) in grouping_columns.iter().zip(key) {
+                hash.update(name.as_bytes());
+                hash.update([0]);
+                hash.update(value.as_bytes());
+                hash.update([0]);
+            }
+            format!("group-{}", crate::reference::finish(hash))
+        })
+        .collect();
     let mut counts = AccessibilityMatrix::from_compact(
         matrix.features().to_vec(),
         group_ids,
@@ -215,11 +233,17 @@ pub fn aggregate_assigned(
         p.grouped();
         p
     });
-    Ok(GroupedCounts {
+    let mut result = GroupedCounts {
         counts,
         grouping_columns,
         groups,
-    })
+    };
+    let mut table = Vec::new();
+    result.write_groups(&mut table)?;
+    if let Some(p) = &mut result.counts.provenance {
+        p.groups_sha256 = Some(groups_digest(&table));
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -253,7 +277,7 @@ mod tests {
         result.write_groups(&mut groups).unwrap();
         assert_eq!(
             str::from_utf8(&groups).unwrap(),
-            "group_id\tsample_id\tcell_type\tcell_count\ngroup-1\tsample-a\tB-cell\t1\ngroup-2\tsample-z\tB-cell\t2\n"
+            "group_id\tsample_id\tcell_type\tcell_count\ngroup-a9e0de397aa6557c13971d23f6c54bf660e1785f6490bc4c8434d782c1fcc529\tsample-a\tB-cell\t1\ngroup-a773060c4b1d11b4a4ae11092cacca1124a6a86e2b75e312f8ded9816fdb722c\tsample-z\tB-cell\t2\n"
         );
         assert_eq!(
             aggregate(&matrix, &metadata, &[], 2)

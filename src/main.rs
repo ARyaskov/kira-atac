@@ -1801,7 +1801,17 @@ fn run(command: Command) -> Result<()> {
                     "negative binomial analysis requires unweighted fragment or insertion counts",
                 ));
             }
-            let groups = Metadata::read(input(&path.join("groups.tsv"))?, "group_id")?;
+            let table = fs::read(path.join("groups.tsv"))?;
+            match matrix.provenance().and_then(|p| p.groups_sha256.as_deref()) {
+                Some(digest) if digest != pseudobulk::groups_digest(&table) => {
+                    return Err(invalid("groups.tsv disagrees with pseudobulk counts"));
+                }
+                None if !allow_legacy => {
+                    return Err(invalid("unbound groups.tsv requires --allow-legacy"));
+                }
+                _ => {}
+            }
+            let groups = Metadata::read(table.as_slice(), "group_id")?;
             let samples = Metadata::read(input(&metadata)?, "sample_id")?;
             output(&out, |writer| {
                 differential::analyze(
