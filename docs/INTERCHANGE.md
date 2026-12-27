@@ -101,3 +101,20 @@ and h5py, including adjacent integers above the exact binary64 range.
 ```sh
 python scripts/check_interchange.py target/debug/kira-atac
 ```
+
+## Downstream KIRA counts check
+
+Use the `kira-scg` layer commands with `source_layer: "counts"` and
+`feature_type: "Peaks"` when consuming a peak-only H5AD file. This selects
+the raw ATAC layer even if the AnnData `X` slot holds TF-IDF. An SCG layer
+export contains a Matrix Market array and axis labels. Keep the original
+peak BED and AnnData manifest alongside it when converting the counts
+back to KIRA MEX.
+
+```sh
+python scripts/check_scg_interop.py target/debug/kira-atac /path/to/kira-scg
+```
+
+The consumer must be built with HDF5 support. This check compares every
+named integer value in a nonsquare matrix, including adjacent values
+around the binary64 precision limit and an empty barcode column.
