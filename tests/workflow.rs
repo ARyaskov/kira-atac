@@ -337,6 +337,24 @@ fn repeated_barcodes_stay_separate_through_sample_comparison() {
     let members = fs::read_to_string(groups.join("members.tsv")).unwrap();
     assert_eq!(members.lines().count(), 5);
     assert!(members.contains("\tA:shared\n"));
+    let missing = groups.join("unpublished");
+    let failed = cli(&[
+        "differential",
+        "--input",
+        path(&groups),
+        "--metadata",
+        path(&samples),
+        "--contrast",
+        "condition,treated,control",
+        "--out",
+        path(&result),
+        "--counts-out",
+        path(&missing),
+        "--design-out",
+        path(&groups.join("unused.tsv")),
+    ]);
+    assert!(!failed.status.success());
+    assert!(!missing.exists() && !groups.join("unused.tsv").exists());
     let table = groups.join("groups.tsv");
     let stale = fs::read_to_string(&table)
         .unwrap()

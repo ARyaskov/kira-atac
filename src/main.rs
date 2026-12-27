@@ -1,3 +1,4 @@
+mod publication;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use flate2::{Compression, write::GzEncoder};
 use kira_atac::{
@@ -21,6 +22,7 @@ use kira_atac::{
     qc::{self, QcOptions, TssIndex, TssOptions},
     reference::{self, Identity},
 };
+use publication::{Batch, output, write_directory};
 use std::{
     fs::{self, File},
     io::{self, BufRead, BufWriter, Write},
@@ -596,37 +598,6 @@ fn records(path: &Path) -> Result<impl Iterator<Item = Result<Fragment>>> {
     FragmentReader::new(input(path)?)
 }
 
-fn output(path: &Path, write_data: impl FnOnce(&mut dyn Write) -> Result<()>) -> Result<()> {
-    if path == Path::new("-") {
-        let mut writer = BufWriter::new(io::stdout().lock());
-        write_data(&mut writer)?;
-        writer.flush()?;
-        return Ok(());
-    }
-
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
-    {
-        let mut writer = BufWriter::new(temporary.as_file_mut());
-        if path.extension().is_some_and(|extension| extension == "gz") {
-            let mut gzip = GzEncoder::new(writer, Compression::default());
-            write_data(&mut gzip)?;
-            writer = gzip.finish()?;
-        } else {
-            write_data(&mut writer)?;
-        }
-        writer.flush()?;
-    }
-    temporary.as_file().sync_all()?;
-    temporary
-        .persist_noclobber(path)
-        .map_err(|error| error.error)?;
-    Ok(())
-}
-
 #[derive(Args)]
 struct StreamOptions {
     /// Budget in bytes for each external sort run.
@@ -861,23 +832,6 @@ fn sort_fragments(options: SortFiles, collapse: bool) -> Result<()> {
             collapse,
         )
     })
-}
-
-fn write_directory(path: &Path, populate: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
-    if path.symlink_metadata().is_ok() {
-        return Err(invalid(format!(
-            "output directory already exists: {}",
-            path.display()
-        )));
-    }
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let stage = tempfile::tempdir_in(parent)?;
-    populate(stage.path())?;
-    fs::rename(stage.path(), path)?;
-    Ok(())
 }
 
 fn write_features(path: &Path, features: &[matrix::Feature]) -> Result<()> {
@@ -1359,14 +1313,21 @@ fn run(command: Command) -> Result<()> {
                     "alignment report must use a separate new output path",
                 ));
             }
+            let mut batch = Batch::default();
+            let side = policy
+                .report
+                .as_deref()
+                .map(|p| batch.stage(p))
+                .transpose()?;
             let mut report = alignment::AlignmentReport::default();
-            output(&files.output, |writer| {
+            output(&batch.primary(&files.output)?, |writer| {
                 report = alignment::write_alignments(&files.input, &options, &policy, writer)?;
                 Ok(())
             })?;
-            if let Some(path) = &policy.report {
-                output(path, |writer| report.write_tsv(writer))?;
+            if let Some(path) = side {
+                output(&path, |w| report.write_tsv(w))?;
             }
+            batch.publish()?;
             eprintln!(
                 "coordinate state: {}. Accepted pairs: {}. Unique fragments: {}. Unmatched records: {}.",
                 options.coordinate_state(),
@@ -1863,7 +1824,13 @@ fn run(command: Command) -> Result<()> {
                 return Err(invalid("use a separate new balance output path"));
             }
             let analysis = motifs::analyze(&background, &selected, &occurrences, &matching)?;
-            output(&out, |writer| {
+            let mut batch = Batch::default();
+            let side = matching
+                .balance_out
+                .as_deref()
+                .map(|p| batch.stage(p))
+                .transpose()?;
+            output(&batch.primary(&out)?, |writer| {
                 writeln!(
                     writer,
                     "motif_id\tbackground_peaks\tselected_peaks\tbackground_with_motif\tselected_with_motif\tp_value\tq_value"
@@ -1883,9 +1850,10 @@ fn run(command: Command) -> Result<()> {
                 }
                 Ok(())
             })?;
-            if let Some(path) = &matching.balance_out {
-                output(path, |w| analysis.write_balance(w))?;
+            if let Some(path) = side {
+                output(&path, |w| analysis.write_balance(w))?;
             }
+            batch.publish()?;
         }
         Command::MergeMatrices {
             allow_legacy,
@@ -1945,7 +1913,7 @@ fn run(command: Command) -> Result<()> {
         }
         Command::Differential {
             allow_legacy,
-            design,
+            mut design,
             input: path,
             metadata,
             contrast,
@@ -1985,7 +1953,18 @@ fn run(command: Command) -> Result<()> {
             }
             let groups = Metadata::read(table.as_slice(), "group_id")?;
             let samples = Metadata::read(input(&metadata)?, "sample_id")?;
-            output(&out, |writer| {
+            let mut batch = Batch::default();
+            design.counts_out = design
+                .counts_out
+                .as_deref()
+                .map(|p| batch.stage(p))
+                .transpose()?;
+            design.design_out = design
+                .design_out
+                .as_deref()
+                .map(|p| batch.stage(p))
+                .transpose()?;
+            output(&batch.primary(&out)?, |writer| {
                 differential::analyze(
                     &matrix,
                     &groups,
@@ -2000,6 +1979,7 @@ fn run(command: Command) -> Result<()> {
                     writer,
                 )
             })?;
+            batch.publish()?;
         }
         Command::Matrix {
             blocks,
