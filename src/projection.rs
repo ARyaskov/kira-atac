@@ -23,16 +23,9 @@ fn context(matrix: &AccessibilityMatrix) -> Result<ProjectionContext> {
             "projection requires nonbinary single-cell counts and a reference label",
         ));
     }
-    let release = serde_json::to_string(&(
-        "atac-v1",
-        p.counting,
-        p.weight_by_support,
-        &p.coordinate_state,
-        p.deduplication,
-        &p.sizes_sha256,
-        &p.sequence_sha256,
-    ))
-    .map_err(numeric_error)?;
+    let release = crate::normalization::NormalizationContext::from_counts(matrix)
+        .ok_or_else(|| invalid("projection requires assay context"))?
+        .projection_release()?;
     Ok(ProjectionContext {
         annotation_release: release,
         reference_assembly: p.reference.clone(),

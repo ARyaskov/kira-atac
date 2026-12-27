@@ -86,6 +86,20 @@ pub(crate) struct NormalizationContext {
 }
 
 impl NormalizationContext {
+    /// Keep the original KMP v1 tuple on disk while sharing assay validation.
+    pub(crate) fn projection_release(&self) -> Result<String> {
+        serde_json::to_string(&(
+            "atac-v1",
+            self.counting,
+            self.weight_by_support,
+            &self.coordinate_state,
+            self.deduplication,
+            &self.sizes_sha256,
+            &self.sequence_sha256,
+        ))
+        .map_err(numeric_error)
+    }
+
     pub(crate) fn from_counts(matrix: &AccessibilityMatrix) -> Option<Self> {
         matrix.provenance().map(|p| Self {
             counting: p.counting,
