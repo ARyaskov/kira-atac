@@ -217,3 +217,9 @@ lazy Signac-1 LSI against a NumPy Gram matrix, and validates both native
 H5AD and Zarr through Python AnnData. Build with `--features native-anndata`.
 The repeating block isolates growth with row count. The test does not
 model the sparsity pattern of an atlas.
+
+On macOS arm64 with an unoptimized debug build the synthetic 100 million
+rows produced 5,257 nonzero entries. Counting took 358.20 seconds and
+the complete check took 360.49 seconds. Peak child RSS was 29,409,280
+bytes. This maximum excludes the Python driver and does not sum the
+resident sets of concurrent processes.

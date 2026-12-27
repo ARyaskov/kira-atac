@@ -252,6 +252,7 @@
         "--min-tss-enrichment",
         "--mitochondrial-contigs",
         "--out",
+        "--peak-count-split",
         "--peaks",
         "--qc-profile",
         "--reference",
@@ -267,9 +268,10 @@
       ]
     },
     "call-cells": {
-      "description": "Call barcodes from fragment FRiP in one pass without a cache or matrix",
+      "description": "Call barcodes from fragments or per-barcode peak counts",
       "options": [
         "--background-barcodes",
+        "--barcode-counts",
         "--cell-call-beta-binomial-diagnostics",
         "--cell-call-depth-bins-per-octave",
         "--cell-call-exact-depth",
@@ -284,6 +286,7 @@
         "--max-workers",
         "--memory-budget",
         "--out",
+        "--peak-count-split",
         "--peaks",
         "--sizes"
       ]
@@ -491,6 +494,7 @@
         "--output",
         "--pair-geometry",
         "--reference-fasta",
+        "--require-proper-pair",
         "--tn5-shift"
       ]
     },
@@ -532,6 +536,7 @@
       "options": [
         "--adjusted-fragments",
         "--background-radius",
+        "--background-rho",
         "--background-weights",
         "--barcodes",
         "--bin-size",
@@ -949,6 +954,7 @@
         "--deduplication",
         "--features",
         "--format",
+        "--fragment-coordinates",
         "--help",
         "--input",
         "--max-axis",
