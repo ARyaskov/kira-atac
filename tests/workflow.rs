@@ -277,6 +277,14 @@ fn repeated_barcodes_stay_separate_through_sample_comparison() {
         } else {
             "chr1\t10\t12\tshared\t1\nchr1\t13\t14\tshared\t1\n"
         };
+        // Independent libraries can yield identical peak counts from distinct endpoints.
+        let fragments = if index % 2 == 0 {
+            fragments.to_owned()
+        } else {
+            fragments
+                .replace("\t2\tshared", "\t3\tshared")
+                .replace("\t12\tshared", "\t13\tshared")
+        };
         fs::write(&input, fragments).unwrap();
         success(&[
             "import-fragments",

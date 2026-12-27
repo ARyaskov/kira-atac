@@ -191,6 +191,20 @@ impl Cache {
         )
     }
 
+    pub(crate) fn fragment_digest(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(b"katac-observations-v1");
+        for labels in [&self.contigs, &self.barcodes] {
+            hash.update((labels.len() as u64).to_le_bytes());
+            for label in labels {
+                hash.update((label.len() as u64).to_le_bytes());
+                hash.update(label.as_bytes());
+            }
+        }
+        hash.update(&self.data[self.rows.clone()]);
+        crate::reference::finish(hash)
+    }
     pub fn deduplication(&self) -> Deduplication {
         self.deduplication
     }

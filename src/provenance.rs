@@ -27,6 +27,8 @@ const FILE: &str = "matrix_metadata.json";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Source {
+    #[serde(default)]
+    fragments_sha256: Option<String>,
     sample: String,
     library: String,
 }
@@ -150,7 +152,11 @@ impl Provenance {
             coordinates: crate::fragment::CoordinateState::Tn5Adjusted,
             weight_by_support: false,
         });
-        p.sources = vec![Source { sample, library }];
+        p.sources = vec![Source {
+            sample,
+            library,
+            fragments_sha256: None,
+        }];
         p.reference = Some(reference);
         p.deduplication = Deduplication::Collapsed;
         Ok(p)
@@ -162,6 +168,7 @@ impl Provenance {
             return Err(Error::Invalid("coordinate state mismatch".into()));
         }
         self.sources = vec![Source {
+            fragments_sha256: Some(cache.fragment_digest()),
             sample: meta.sample.clone(),
             library: meta.library.clone(),
         }];
@@ -216,6 +223,9 @@ impl Provenance {
                         && !first.pseudobulk
                         && !other.pseudobulk =>
                 {
+                    if first.barcode_state != other.barcode_state {
+                        first.barcode_state = unknown_state();
+                    }
                     first.sources.extend_from_slice(&other.sources);
                 }
                 _ => {
@@ -228,6 +238,16 @@ impl Provenance {
         }
         if let Some(p) = &result {
             let mut seen = std::collections::HashSet::new();
+            let mut hashes = std::collections::HashSet::new();
+            if p.sources
+                .iter()
+                .filter_map(|s| s.fragments_sha256.as_ref())
+                .any(|digest| !hashes.insert(digest))
+            {
+                return Err(Error::Invalid(
+                    "identical fragment observations under different library labels".into(),
+                ));
+            }
             if p.sources
                 .iter()
                 .any(|s| !seen.insert((&s.sample, &s.library)))

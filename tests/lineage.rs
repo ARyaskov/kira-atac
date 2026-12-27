@@ -297,3 +297,55 @@ fn matrix_readers_apply_the_same_sparse_limits() {
         false,
     );
 }
+
+#[test]
+fn relabelling_identical_observations_cannot_create_independent_replicates() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    fixture(d);
+    run(
+        d,
+        &[
+            "import-fragments",
+            "--input",
+            "f",
+            "--out",
+            "other",
+            "--sample",
+            "s2",
+            "--library",
+            "l2",
+            "--reference",
+            "r",
+        ],
+        true,
+    );
+    run(
+        d,
+        &[
+            "matrix",
+            "--input",
+            "other",
+            "--type",
+            "peaks",
+            "--features",
+            "p",
+            "--out",
+            "renamed",
+        ],
+        true,
+    );
+    run(
+        d,
+        &[
+            "merge-matrices",
+            "--input",
+            "A=m",
+            "--input",
+            "B=renamed",
+            "--out",
+            "merged",
+        ],
+        false,
+    );
+}
