@@ -69,8 +69,24 @@ impl FragmentRef<'_> {
     }
 }
 
+enum CacheData {
+    Mapped(Mmap),
+    Owned(Box<[u8]>),
+}
+
+impl std::ops::Deref for CacheData {
+    type Target = [u8];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Mapped(map) => map,
+            Self::Owned(bytes) => bytes,
+        }
+    }
+}
+
 pub struct Cache {
-    data: Mmap,
+    data: CacheData,
     metadata: CacheMetadata,
     reference_identity: Option<crate::reference::Identity>,
     contigs: Vec<String>,
@@ -96,7 +112,16 @@ impl Cache {
         // SAFETY: The temporary file was created privately, has never been published,
         // and receives no further writes. The map retains the backing object itself.
         let data = unsafe { Mmap::map(&snapshot)? };
-        Self::decode(data)
+        Self::decode(CacheData::Mapped(data))
+    }
+
+    /// Open owned immutable cache data without a temporary disk snapshot.
+    ///
+    /// Use this for bytes downloaded or already held in memory. The bytes
+    /// undergo the same complete validation as a cache opened from disk.
+    /// The memory is released when the cache is dropped.
+    pub fn from_bytes(bytes: impl Into<Box<[u8]>>) -> Result<Self> {
+        Self::decode(CacheData::Owned(bytes.into()))
     }
 
     /// Open a cache directly without a temporary copy.
@@ -110,7 +135,7 @@ impl Cache {
         checked_file_size(&file)?;
         // SAFETY: The caller guarantees that no writes or truncation can occur.
         let data = unsafe { Mmap::map(&file)? };
-        Self::decode(data)
+        Self::decode(CacheData::Mapped(data))
     }
 
     /// Write a deterministic cache and atomically publish it at the output path.
@@ -302,7 +327,7 @@ impl Cache {
         }
     }
 
-    fn decode(data: Mmap) -> Result<Self> {
+    fn decode(data: CacheData) -> Result<Self> {
         let (state, sections) = decode_header(&data)?;
         let [
             metadata,
