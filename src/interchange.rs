@@ -365,13 +365,14 @@ fn annotated_export(options: &Interchange, matrix: &AccessibilityMatrix) -> Resu
     if options.to == Format::TenxH5
         && !matrix.provenance().is_some_and(|p| {
             p.counting == CountingStrategy::Insertion
+                && p.deduplication == provenance::Deduplication::Collapsed
                 && p.coordinate_state == "tn5-adjusted"
                 && !p.weight_by_support
                 && !p.pseudobulk
         })
     {
         return Err(invalid(
-            "10x HDF5 export requires unweighted insertion counts",
+            "10x HDF5 export requires unweighted insertion counts from collapsed fragments",
         ));
     }
     let digest = (options.tfidf.is_some() || options.lsi.is_some()).then(|| counts_digest(matrix));

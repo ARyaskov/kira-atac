@@ -3,22 +3,81 @@ use crate::{
     Error, Result,
     fragment::buffered_input,
     matrix::{self, AccessibilityMatrix, CountingStrategy, Feature, numeric_error},
-    provenance::Provenance,
+    normalization::file_digest,
+    provenance::{Deduplication, Provenance},
 };
 use flate2::{Compression, write::GzEncoder};
 use kira_scio::{CanonicalData, QcOptions, ReadLimits, Reader};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     fs::{self, File},
     io::{BufRead, BufWriter, Write},
     path::{Path, PathBuf},
 };
-#[derive(Clone, Copy, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Profile {
     #[value(name = "10x-atac")]
+    #[serde(rename = "10x-atac")]
     Atac,
     #[value(name = "10x-arc")]
+    #[serde(rename = "10x-arc")]
     Arc,
+    Multiome,
+}
+
+impl Profile {
+    fn files(self) -> [&'static str; 3] {
+        match self {
+            Self::Atac => ["matrix.mtx", "barcodes.tsv", "peaks.bed"],
+            Self::Arc | Self::Multiome => GEX_FILES,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BarcodeState {
+    #[default]
+    Unknown,
+    Raw,
+    Filtered,
+}
+
+impl BarcodeState {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Raw => "raw",
+            Self::Filtered => "filtered",
+        }
+    }
+}
+
+const GEX_FILES: [&str; 3] = ["matrix.mtx.gz", "barcodes.tsv.gz", "features.tsv.gz"];
+const INTERCHANGE_MANIFEST: &str = "kira_tenx.json";
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProfileManifest {
+    version: u32,
+    profile: Profile,
+    reference: String,
+    barcode_state: BarcodeState,
+    paired: bool,
+    content_sha256: String,
+}
+
+fn bundle_digest(dir: &Path, files: [&str; 3]) -> Result<String> {
+    let mut digest = Sha256::new();
+    for name in files {
+        digest.update(name.as_bytes());
+        digest.update([0]);
+        digest.update(file_digest(&dir.join(name))?.as_bytes());
+    }
+    Ok(crate::reference::finish(digest))
 }
 #[derive(clap::Args)]
 pub struct Import {
@@ -34,6 +93,12 @@ pub struct Import {
     pub library: String,
     #[arg(long)]
     pub reference: String,
+    /// Whether this matrix includes background barcodes or only called cells.
+    #[arg(long, value_enum)]
+    pub barcode_state: Option<BarcodeState>,
+    /// Preprocessing declaration for a reconstructed Multiome matrix.
+    #[arg(long, value_enum, required_if_eq("format", "multiome"))]
+    pub deduplication: Option<Deduplication>,
     #[arg(long, default_value_t = 100_000_000)]
     pub max_entries: usize,
     #[arg(long, default_value_t = 10_000_000)]
@@ -110,7 +175,11 @@ struct Gex {
     data: CanonicalData<u64>,
     labels: Vec<String>,
 }
-fn arc(dir: &Path, limits: ReadLimits) -> Result<(AccessibilityMatrix, Option<Gex>)> {
+fn arc(
+    dir: &Path,
+    limits: ReadLimits,
+    profile: Profile,
+) -> Result<(AccessibilityMatrix, Option<Gex>)> {
     let mut parts = reader(&dir.join("matrix.mtx.gz"), limits)?
         .read_modalities::<u64>()
         .map_err(numeric_error)?;
@@ -126,7 +195,10 @@ fn arc(dir: &Path, limits: ReadLimits) -> Result<(AccessibilityMatrix, Option<Ge
             return Err(invalid("ARC axis exceeds limit"));
         }
         match kind {
-            "Gene Expression" => genes.push(line),
+            "Gene Expression" => {
+                gene_locus(name, contig, start, end, profile)?;
+                genes.push(line);
+            }
             "Peaks" => {
                 let f = Feature {
                     id: id.into(),
@@ -153,7 +225,7 @@ fn arc(dir: &Path, limits: ReadLimits) -> Result<(AccessibilityMatrix, Option<Ge
             data,
             labels: genes,
         };
-        rna.check(&peaks)?;
+        rna.check(&peaks, profile)?;
         Some(rna)
     } else {
         None
@@ -163,8 +235,36 @@ fn arc(dir: &Path, limits: ReadLimits) -> Result<(AccessibilityMatrix, Option<Ge
     }
     Ok((peaks, rna))
 }
+fn gene_locus(name: &str, contig: &str, start: &str, end: &str, profile: Profile) -> Result<()> {
+    if !matrix::valid_label(name) {
+        return Err(invalid("invalid GEX feature name"));
+    }
+    // Cell Ranger ARC writes an empty contig and two -1 coordinates when
+    // the annotation does not supply a callable gene TSS.
+    if [contig, start, end] == ["", "-1", "-1"]
+        || profile == Profile::Multiome && [contig, start, end] == ["NA"; 3]
+    {
+        return Ok(());
+    }
+    if !matrix::valid_label(contig) || matches!(contig, "." | "NA") {
+        return Err(invalid("invalid GEX TSS contig"));
+    }
+    let start = start
+        .parse::<u64>()
+        .map_err(|_| invalid("invalid GEX TSS start"))?;
+    let end = end
+        .parse::<u64>()
+        .map_err(|_| invalid("invalid GEX TSS end"))?;
+    if start >= end {
+        return Err(invalid(
+            "GEX TSS coordinates must be a nonempty half-open interval",
+        ));
+    }
+    Ok(())
+}
+
 impl Gex {
-    fn check(&self, peaks: &AccessibilityMatrix) -> Result<()> {
+    fn check(&self, peaks: &AccessibilityMatrix, profile: Profile) -> Result<()> {
         let m = &self.data.metadata;
         if !m.report.is_clean()
             || m.barcodes != peaks.barcodes()
@@ -175,7 +275,10 @@ impl Gex {
                 .is_some_and(|v| v.iter().all(|t| t == "Gene Expression"))
             || self.labels.iter().zip(&m.gene_ids).any(|(label, id)| {
                 let fields = label.split('\t').collect::<Vec<_>>();
-                fields.len() != 6 || fields[0] != id || fields[2] != "Gene Expression"
+                let &[key, name, "Gene Expression", contig, start, end] = fields.as_slice() else {
+                    return true;
+                };
+                key != id || gene_locus(name, contig, start, end, profile).is_err()
             })
         {
             return Err(invalid(
@@ -264,13 +367,54 @@ pub fn import(options: Import) -> Result<()> {
     };
     let (mut matrix, rna) = match options.format {
         Profile::Atac => (atac(&options.input, limits)?, None),
-        Profile::Arc => arc(&options.input, limits)?,
+        Profile::Arc | Profile::Multiome => arc(&options.input, limits, options.format)?,
     };
-    matrix.provenance = Some(Provenance::tenx(
-        options.sample,
-        options.library,
-        options.reference,
-    )?);
+    let recorded: Option<ProfileManifest> =
+        match File::open(options.input.join(INTERCHANGE_MANIFEST)) {
+            Ok(file) => Some(serde_json::from_reader(file).map_err(numeric_error)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
+    if let Some(ref manifest) = recorded
+        && (manifest.version != 1
+            || manifest.profile != options.format
+            || manifest.reference != options.reference
+            || manifest.paired != rna.is_some()
+            || manifest.content_sha256 != bundle_digest(&options.input, options.format.files())?
+            || options
+                .barcode_state
+                .is_some_and(|state| state != manifest.barcode_state))
+    {
+        return Err(invalid(
+            "matrix and declarations disagree with the 10x profile manifest",
+        ));
+    }
+    let deduplication = match (options.format, options.deduplication) {
+        (Profile::Multiome, Some(state))
+            if recorded.is_none() || state == Deduplication::Collapsed =>
+        {
+            state
+        }
+        (Profile::Multiome, _) => {
+            return Err(invalid(
+                "declare the deduplication state of the Multiome input",
+            ));
+        }
+        (_, None | Some(Deduplication::Collapsed)) => Deduplication::Collapsed,
+        _ => {
+            return Err(invalid(
+                "use the Multiome profile for counts without verified collapsed provenance",
+            ));
+        }
+    };
+    let state = recorded
+        .as_ref()
+        .map(|r| r.barcode_state)
+        .or(options.barcode_state)
+        .unwrap_or_default();
+    let mut provenance = Provenance::tenx(options.sample, options.library, options.reference)?;
+    provenance.deduplication = deduplication;
+    provenance.barcode_state = state.as_str().into();
     let parent = options
         .out
         .parent()
@@ -281,10 +425,16 @@ pub fn import(options: Import) -> Result<()> {
     }
     let stage = tempfile::tempdir_in(parent)?;
     let dest = stage.path().join("counts");
+    if let Some(rna) = &rna {
+        let gex = stage.path().join("gex");
+        fs::create_dir(&gex)?;
+        rows(&gex, matrix.barcodes(), Some(rna), None)?;
+        provenance.paired_gex_sha256 = Some(bundle_digest(&gex, GEX_FILES)?);
+    }
+    matrix.provenance = Some(provenance);
     matrix.write_mex(&dest)?;
-    if let Some(rna) = rna {
-        fs::create_dir(dest.join("gex"))?;
-        rows(&dest.join("gex"), matrix.barcodes(), Some(&rna), None)?;
+    if rna.is_some() {
+        fs::rename(stage.path().join("gex"), dest.join("gex"))?;
     }
     fs::rename(dest, options.out)?;
     Ok(())
@@ -295,14 +445,23 @@ pub fn export(
     dir: &Path,
     rna_dir: Option<&Path>,
 ) -> Result<()> {
-    if !matrix.provenance().is_some_and(|p| {
-        p.counting == CountingStrategy::Insertion
-            && p.coordinate_state == "tn5-adjusted"
-            && !p.weight_by_support
-            && !p.pseudobulk
-    }) {
-        return Err(invalid("10x export requires unweighted insertion counts"));
-    }
+    let provenance = matrix
+        .provenance()
+        .filter(|p| {
+            p.counting == CountingStrategy::Insertion
+                && p.coordinate_state == "tn5-adjusted"
+                && p.deduplication == Deduplication::Collapsed
+                && !p.weight_by_support
+                && !p.pseudobulk
+        })
+        .ok_or_else(|| {
+            invalid("10x export requires unweighted insertion counts from collapsed fragments")
+        })?;
+    let state = match provenance.barcode_state.as_str() {
+        "raw" => BarcodeState::Raw,
+        "filtered" => BarcodeState::Filtered,
+        _ => BarcodeState::Unknown,
+    };
     let mut seen = HashSet::new();
     if matrix
         .features()
@@ -311,7 +470,7 @@ pub fn export(
     {
         return Err(invalid("10x requires unique genomic intervals"));
     }
-    match profile {
+    let paired = match profile {
         Profile::Atac => {
             let mut peaks = BufWriter::new(File::create(dir.join("peaks.bed"))?);
             for f in matrix.features() {
@@ -323,9 +482,17 @@ pub fn export(
                 writeln!(barcodes, "{id}")?;
             }
             barcodes.flush()?;
-            matrix.write_matrix_market(BufWriter::new(File::create(dir.join("matrix.mtx"))?))
+            matrix.write_matrix_market(BufWriter::new(File::create(dir.join("matrix.mtx"))?))?;
+            false
         }
-        Profile::Arc => {
+        Profile::Arc | Profile::Multiome => {
+            if let Some(expected) = &provenance.paired_gex_sha256 {
+                let path = rna_dir
+                    .ok_or_else(|| invalid("missing GEX files declared by the paired assay"))?;
+                if &bundle_digest(path, GEX_FILES)? != expected {
+                    return Err(invalid("GEX files disagree with the paired assay manifest"));
+                }
+            }
             let gex = if let Some(path) = rna_dir {
                 let data = reader(&path.join("matrix.mtx.gz"), Default::default())?
                     .read_typed::<u64>()
@@ -334,12 +501,29 @@ pub fn export(
                     .lines()
                     .collect::<std::io::Result<Vec<_>>>()?;
                 let gex = Gex { data, labels };
-                gex.check(matrix)?;
+                gex.check(matrix, profile)?;
                 Some(gex)
             } else {
                 None
             };
-            rows(dir, matrix.barcodes(), gex.as_ref(), Some(matrix))
+            rows(dir, matrix.barcodes(), gex.as_ref(), Some(matrix))?;
+            gex.is_some()
         }
-    }
+    };
+    let manifest = ProfileManifest {
+        version: 1,
+        profile,
+        reference: provenance
+            .reference
+            .clone()
+            .ok_or_else(|| invalid("10x export requires a reference identity"))?,
+        barcode_state: state,
+        paired,
+        content_sha256: bundle_digest(dir, profile.files())?,
+    };
+    let mut writer = BufWriter::new(File::create(dir.join(INTERCHANGE_MANIFEST))?);
+    serde_json::to_writer_pretty(&mut writer, &manifest).map_err(numeric_error)?;
+    writeln!(writer)?;
+    writer.flush()?;
+    Ok(())
 }

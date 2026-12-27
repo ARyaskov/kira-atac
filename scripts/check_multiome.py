@@ -48,12 +48,12 @@ def verify(binary, data, root):
             label = f"{contig}:{start}-{end}"
             print(label, label, "Peaks", contig, start, end, sep="\t", file=out)
     subprocess.run(
-        [binary, "import-matrix", "--format", "10x-arc", "--input", source,
+        [binary, "import-matrix", "--format", "multiome", "--input", source,
          "--sample", "PBMC", "--library", "Multiome", "--reference", "SeuratData",
-         "--out", "paired"], cwd=root, check=True
+         "--deduplication", "collapsed", "--barcode-state", "filtered", "--out", "paired"], cwd=root, check=True
     )
     subprocess.run(
-        [binary, "export-matrix", "--format", "10x-arc", "--input", "paired",
+        [binary, "export-matrix", "--format", "multiome", "--input", "paired",
          "--out", "restored"], cwd=root, check=True
     )
     for name in ["barcodes.tsv.gz", "features.tsv.gz"]:
