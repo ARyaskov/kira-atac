@@ -25,6 +25,7 @@ pub mod motifs;
 pub mod multi_sample;
 pub mod normalization;
 pub mod peaks;
+pub mod projection;
 pub mod provenance;
 pub mod pseudobulk;
 pub mod qc;

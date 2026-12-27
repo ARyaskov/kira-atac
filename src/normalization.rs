@@ -601,7 +601,7 @@ fn write_lsi_vectors(
     Ok(())
 }
 
-fn solver(options: &LsiOptions) -> Result<kira_matrix::SvdOptions> {
+pub(crate) fn solver(options: &LsiOptions) -> Result<kira_matrix::SvdOptions> {
     let powers = options
         .max_iterations
         .checked_sub(1)

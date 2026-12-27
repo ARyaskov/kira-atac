@@ -273,6 +273,40 @@ enum Command {
         #[arg(long, conflicts_with_all = ["method", "scale"])]
         idf: Option<PathBuf>,
     },
+    /// Fit a portable LSI model from reference counts.
+    FitLsi {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        model: PathBuf,
+        #[arg(long)]
+        components: usize,
+        #[arg(long, default_value = "kira")]
+        method: TfidfMethod,
+        #[arg(long, default_value_t = 10000.0)]
+        scale: f64,
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+        #[arg(long, default_value_t = 100)]
+        max_iterations: usize,
+        #[arg(long, default_value_t = 8)]
+        oversampling: usize,
+        #[arg(long, default_value_t = 1e-8)]
+        tolerance: f64,
+        #[arg(long,default_value_t=1<<30)]
+        memory_limit: usize,
+    },
+    /// Project raw query cells into a fitted ATAC reference.
+    Project {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        model: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long,default_value_t=1<<30)]
+        memory_limit: usize,
+    },
     /// Compute LSI from normalized MEX or directly from raw counts.
     Lsi {
         #[arg(long)]
@@ -1461,6 +1495,54 @@ fn run(command: Command) -> Result<()> {
                 normalization::tfidf(&matrix, &TfidfOptions { method, scale })?
             };
             normalized.write_mex(&out)?;
+        }
+        Command::FitLsi {
+            input,
+            model,
+            components,
+            method,
+            scale,
+            seed,
+            max_iterations,
+            oversampling,
+            tolerance,
+            memory_limit,
+        } => {
+            if model.extension().is_some_and(|x| x == "gz") {
+                return Err(invalid("use an uncompressed .kmp file"));
+            }
+            let counts = normalization::read_mex(&input)?;
+            let model_data = kira_atac::projection::fit(
+                &counts,
+                &TfidfOptions { method, scale },
+                &LsiOptions {
+                    components,
+                    seed,
+                    max_iterations,
+                    oversampling,
+                    tolerance,
+                    memory_limit,
+                    allow_unconverged: false,
+                },
+            )?;
+            output(&model, |writer| Ok(model_data.write(writer)?))?;
+        }
+        Command::Project {
+            input,
+            model,
+            out,
+            memory_limit,
+        } => {
+            let model = kira_matrix::ProjectionModel::read(
+                io::BufReader::new(File::open(model)?),
+                memory_limit as u64,
+            )?;
+            let matrix = normalization::read_mex(&input)?;
+            write_directory(&out, |dir| {
+                output(&dir.join("embeddings.tsv"), |writer| {
+                    kira_atac::projection::project(&model, &matrix, memory_limit, writer)
+                })
+            })?;
         }
         Command::Lsi {
             counts,
