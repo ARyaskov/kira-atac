@@ -19,7 +19,9 @@ cargo test --locked
 
 The repository pins Rust 1.100.1 with Edition 2024. The alignment dependency
 builds a bundled C compression library and needs a working platform C
-toolchain. Python and R are optional tools for benchmarks or comparison.
+toolchain. Indexed fragment export needs HTSlib `bgzip` and `tabix` on PATH.
+[AnnData and 10x HDF5](docs/INTERCHANGE.md) use an optional Python environment.
+Some independent validation scripts also use R.
 
 ## Fragment-first workflow
 
@@ -34,7 +36,7 @@ kira-atac query --input sample.katac --barcode AAAC-1 --output cell.tsv
 kira-atac qc --input sample.katac --peaks peaks.bed --blacklist blacklist.bed \
   --sizes genome.sizes --tss tss.bed --out qc
 kira-atac matrix --input sample.katac --type peaks --features peaks.bed \
-  --counting insertion --format 10x --out peak_matrix
+  --counting insertion --format kira-mex --out peak_matrix
 kira-atac tfidf --input peak_matrix --method signac-1 --out normalized
 kira-atac lsi --input normalized --components 20 --out lsi
 ```
@@ -63,7 +65,49 @@ materializing normalized entries. The command fails on nonconvergence
 unless `--allow-unconverged` is explicit. The combined workflow accepts
 `--lsi-components` independently of `--tfidf`.
 
+## Larger libraries and reference projection
+
+Use [external sorting](docs/STREAMING.md) for fragment import. The sort
+budget covers run payloads. Dictionaries, I/O buffers and scratch files
+are additional. The `--sorted` shortcut verifies full KATAC order. Batch
+queries reuse the validated cache and emit repeated hits in request order.
+Matrix construction processes blocks of cells in barcode order. Use
+`--threads` and `--block-cells` for parallelism and working set size.
+
+```sh
+kira-atac query --input sample.katac --regions regions.bed --output regions.tsv
+kira-atac query --input sample.katac --barcodes cells.txt --output cells.tsv
+kira-atac export-fragments --input sample.katac --index tbi --output indexed.tsv.gz
+kira-atac fit-lsi --input peak_matrix --components 20 --method signac-1 --model atlas.kmp
+kira-atac project --input query_counts --model atlas.kmp --out projected
+```
+
+Projection applies the reference IDF and component loadings to raw counts.
+It aligns reordered peaks by ID and interval, checks the reference and
+counting contract, and rejects missing or extra peaks, binary assays,
+pseudobulk groups and newly detected peaks with undefined reference IDF.
+The result is `projected/embeddings.tsv`. The [numerical regression](scripts/check_lsi_cluster.py)
+compares clustered subspaces and held-out projection against NumPy.
+
+## Matrix exchange
+
+```sh
+kira-atac import-matrix --format 10x-arc --input filtered_feature_bc_matrix \
+  --sample sample-a --library library-a --reference GRCh38 --out paired
+kira-atac export-matrix --format 10x-arc --input paired --out roundtrip
+kira-atac interchange --from kira-mex --to h5ad --input peak_matrix \
+  --tfidf normalized --lsi lsi --obs qc/cells.tsv --out peaks.h5ad
+```
+
+See [10x MEX](docs/TENX.md) for modality handling, [matrix exchange](docs/INTERCHANGE.md) for AnnData and
+[supported formats](docs/COMPATIBILITY.md) for coordinate conventions.
+The [QC comparison](docs/QC_VALIDATION.md), [matched motif analysis](docs/MOTIFS.md)
+and [bulk validation](docs/BULK_VALIDATION.md) describe assumptions and tests.
+
 ## Paired alignments
+
+See [alignment conversion](docs/ALIGNMENTS.md) for name ordering, clipping,
+mate barcodes, filtering reports and scratch space.
 
 ```sh
 kira-atac fragments --input aligned.bam --barcode-tag CB --min-mapq 30 \

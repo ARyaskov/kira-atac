@@ -46,8 +46,11 @@ and query benchmarks. Remote test and benchmark inventories were not verified
 for every project in the table.
 
 Accessibility count matrices are features by cells and serialized as CSC
-columns. MEX preserves this orientation. An AnnData adapter must expose cells
-as observations and features as variables, with a separate float layer for
-TF-IDF. KIRA cache adapters need compatible cell dictionaries, ATAC feature
+columns. MEX preserves this orientation. The [AnnData adapter](INTERCHANGE.md) exposes cells
+as observations and peaks as variables, with a separate float layer for
+TF-IDF. Sparse Matrix Market and NPZ exchange use `kira-matrix-io`.
+Pseudobulk delegates checked summation to `group_columns`, while ATAC
+metadata defines the sample and stratum for each column. Typed ARC
+import uses `kira-scio` modality splitting with a shared barcode axis. KIRA cache adapters need compatible cell dictionaries, ATAC feature
 metadata and exact integer counts. A future interval adapter should preserve
 original feature row identity and handle nested overlap in half-open space.

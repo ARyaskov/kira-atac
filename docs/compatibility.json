@@ -21,12 +21,12 @@
     {
       "name": "BAM",
       "direction": "input",
-      "validation": "paired synthetic oracle"
+      "validation": "HTSlib control pairs and NA12878 chr20 bulk WGS slice"
     },
     {
       "name": "CRAM",
       "direction": "input",
-      "validation": "decoder delegated, unverified"
+      "validation": "HTSlib control pairs and NA12878 chr20 bulk WGS slice"
     },
     {
       "name": "fragments TSV",
@@ -35,8 +35,8 @@
     },
     {
       "name": "gzip or BGZF",
-      "direction": "input",
-      "validation": "concatenated gzip and BAM fixture"
+      "direction": "both",
+      "validation": "concatenated gzip input and indexed BGZF output"
     },
     {
       "name": "gzip",
@@ -82,6 +82,46 @@
       "name": "TSV",
       "direction": "both",
       "validation": "explicit keyed table schemas"
+    },
+    {
+      "name": "TBI/CSI",
+      "direction": "output",
+      "validation": "HTSlib BED indexes queried with tabix and pysam"
+    },
+    {
+      "name": "10x ATAC MEX",
+      "direction": "both",
+      "validation": "public filtered 10x PBMC matrix and round-trip regression"
+    },
+    {
+      "name": "10x ARC MEX",
+      "direction": "both",
+      "validation": "paired RNA and ATAC axes with empty peak columns"
+    },
+    {
+      "name": "10x HDF5",
+      "direction": "both",
+      "validation": "h5py CSC, peak selection and RNA-only barcodes"
+    },
+    {
+      "name": "AnnData H5AD",
+      "direction": "both",
+      "validation": "annotated counts written and read in AnnData, public PBMC matrix"
+    },
+    {
+      "name": "AnnData Zarr",
+      "direction": "both",
+      "validation": "AnnData counts, TF-IDF, QC, feature loadings and embeddings"
+    },
+    {
+      "name": "SciPy NPZ",
+      "direction": "both",
+      "validation": "sparse unsigned integer round trip"
+    },
+    {
+      "name": "KMP",
+      "direction": "both",
+      "validation": "frozen IDF, reordered peaks, independent projected Gram matrix"
     }
   ],
   "reference_profiles": [
@@ -116,18 +156,15 @@
   ],
   "unsupported": [
     "FASTQ-to-fragments",
-    "10x HDF5",
-    "AnnData H5AD",
     "BigWig",
-    "TBI/CSI",
     "GTF/GFF3/KREF",
     "MACS3",
     "de novo motif scanning",
     "chromVAR deviations",
     "cell multiplet calling",
     "multi-library cache merging",
-    "combined RNA and ATAC objects",
-    "ArchR Arrow files"
+    "ArchR Arrow files",
+    "joint RNA and ATAC modeling"
   ],
   "commands": {
     "run": {
@@ -135,6 +172,7 @@
       "options": [
         "--background-barcodes",
         "--blacklist",
+        "--block-cells",
         "--cell-barcodes",
         "--cell-call-max-q",
         "--contig-aliases",
@@ -158,11 +196,15 @@
         "--mitochondrial-contigs",
         "--out",
         "--peaks",
+        "--qc-profile",
         "--reference",
         "--reference-fasta",
         "--sample",
         "--sizes",
+        "--sort-memory",
+        "--sorted",
         "--tfidf",
+        "--threads",
         "--tss"
       ]
     },
@@ -185,13 +227,25 @@
         "--reference",
         "--reference-fasta",
         "--sample",
-        "--sizes"
+        "--sizes",
+        "--sort-memory",
+        "--sorted"
       ]
     },
     "export-fragments": {
       "description": "Export KATAC fragments as TSV",
       "options": [
         "--help",
+        "--index",
+        "--input",
+        "--output"
+      ]
+    },
+    "index-fragments": {
+      "description": "Validate and index sorted plain, gzip or BGZF fragment TSV",
+      "options": [
+        "--help",
+        "--index",
         "--input",
         "--output"
       ]
@@ -207,11 +261,13 @@
       "description": "Query a cache by half-open interval or barcode",
       "options": [
         "--barcode",
+        "--barcodes",
         "--contig",
         "--end",
         "--help",
         "--input",
         "--output",
+        "--regions",
         "--start"
       ]
     },
@@ -259,15 +315,20 @@
     "fragments": {
       "description": "Convert paired alignments into coordinate-collapsed fragments",
       "options": [
+        "--alignment-report",
+        "--alignment-sort-memory",
         "--barcode-tag",
         "--bulk-barcode",
+        "--clipping",
         "--exclude-marked-duplicates",
         "--help",
         "--input",
+        "--mate-barcodes",
         "--max-length",
         "--max-pending-pairs",
         "--min-length",
         "--min-mapq",
+        "--name-sorted",
         "--output",
         "--reference-fasta",
         "--tn5-shift"
@@ -360,6 +421,7 @@
         "--mitochondrial-contigs",
         "--out",
         "--peaks",
+        "--qc-profile",
         "--sizes",
         "--tss",
         "--tss-center-radius",
@@ -397,6 +459,74 @@
         "--scale"
       ]
     },
+    "import-matrix": {
+      "description": "Import Cell Ranger counts, retaining paired RNA columns for ARC",
+      "options": [
+        "--format",
+        "--help",
+        "--input",
+        "--library",
+        "--max-axis-len",
+        "--max-entries",
+        "--out",
+        "--reference",
+        "--sample"
+      ]
+    },
+    "export-matrix": {
+      "description": "Export a KIRA peak bundle as Cell Ranger MEX",
+      "options": [
+        "--format",
+        "--help",
+        "--input",
+        "--out"
+      ]
+    },
+    "interchange": {
+      "description": "Convert annotated ATAC layers and sparse exchange formats",
+      "options": [
+        "--barcodes",
+        "--features",
+        "--from",
+        "--help",
+        "--input",
+        "--lsi",
+        "--max-axis",
+        "--max-entries",
+        "--obs",
+        "--out",
+        "--python",
+        "--tfidf",
+        "--to",
+        "--use-x"
+      ]
+    },
+    "fit-lsi": {
+      "description": "Fit a portable LSI model from reference counts",
+      "options": [
+        "--components",
+        "--help",
+        "--input",
+        "--max-iterations",
+        "--memory-limit",
+        "--method",
+        "--model",
+        "--oversampling",
+        "--scale",
+        "--seed",
+        "--tolerance"
+      ]
+    },
+    "project": {
+      "description": "Project raw query cells into a fitted ATAC reference",
+      "options": [
+        "--help",
+        "--input",
+        "--memory-limit",
+        "--model",
+        "--out"
+      ]
+    },
     "lsi": {
       "description": "Compute LSI from normalized MEX or directly from raw counts",
       "options": [
@@ -418,11 +548,19 @@
     "motif-enrichment": {
       "description": "Test motif presence enrichment in selected peaks against a peak universe",
       "options": [
+        "--accessibility-log2-bin",
         "--background",
+        "--balance-out",
+        "--gc-bins",
         "--help",
+        "--mappability-bins",
         "--occurrences",
         "--out",
-        "--selected"
+        "--peak-covariates",
+        "--permutations",
+        "--seed",
+        "--selected",
+        "--width-bin-bp"
       ]
     },
     "merge-matrices": {
@@ -476,6 +614,7 @@
       "description": "Construct a sparse features-by-cells matrix from a KATAC cache",
       "options": [
         "--bin-size",
+        "--block-cells",
         "--contig-aliases",
         "--counting",
         "--deduplication",
@@ -485,6 +624,7 @@
         "--input",
         "--out",
         "--sizes",
+        "--threads",
         "--type",
         "--weight-by-support"
       ]

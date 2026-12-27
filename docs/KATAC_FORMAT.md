@@ -42,6 +42,13 @@ and cryptographic authentication are outside this format version.
 
 ## Opening and querying
 
+Use `Cache::from_bytes` to transfer ownership of immutable bytes for
+complete validation without a disk snapshot. Both `query --regions` and
+`query --barcodes` reuse a single validated cache. Results are concatenated
+in request order, so repeated and overlapping requests can emit duplicate
+rows. Empty queries contribute no rows. The library also exposes numeric
+barcode positions for [cell-block processing](STREAMING.md).
+
 `Cache::open` copies the input into a private temporary backing file and
 maps that snapshot. It checks the version, checksum, section lengths,
 dictionary identities, row order, intervals and both indexes before exposing

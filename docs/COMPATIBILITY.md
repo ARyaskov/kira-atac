@@ -11,22 +11,27 @@ The input layout is a tab-delimited contig, start, end, barcode and positive
 read-support value. A sixth strand column may contain `+`, `-` or `.`.
 Blank lines and leading comment lines are skipped. Plain input, gzip, BGZF
 and concatenated gzip members are detected by bytes. Fragment export emits
-plain TSV or ordinary gzip. Text conversion preserves row data and optional
-strand. Input comments are skipped and unknown strand exports as five columns.
+plain TSV or ordinary gzip by default. With `--index tbi` or `--index csi`
+it produces BGZF and a BED index. `index-fragments` preserves leading
+comments and verifies contiguous contig blocks with nondecreasing starts.
+Export from KATAC generates metadata headers from the cache. Original TSV
+comments are discarded on import. Unknown strand exports as five columns.
 
 Regions are zero-based and half-open. Alignment conversion derives reference
 spans from CIGAR. Inward-facing primary mates must be mapped on the same
 contig and have consistent mate positions. Secondary, supplementary, QC-failed,
 unmapped and below-threshold reads are excluded. MAPQ 255 is unavailable.
-Pairs with missing or conflicting barcodes are excluded unless a bulk barcode
-is supplied. BAM duplicate flags can be excluded explicitly. The default
+One mate barcode suffices by default. Two present tags must agree.
+Use `--mate-barcodes both` to require two tags or `--bulk-barcode` to
+assign a single library barcode. BAM duplicate flags can be excluded explicitly. The default
 collapses identical paired spans within the same cell and sequencing library
 and retains their read-pair support. Sorting and fragment TSV deduplication
 include optional strand in the row key.
 
 For `--tn5-shift`, the adjusted BED-like span is
 `[alignment_start + 4, alignment_end - 5)`. The alignment end is exclusive
-and clipping bases are outside the reference span. A shift that would leave
+and the default excludes clipped bases. See [alignment policies](ALIGNMENTS.md)
+for the opt-in extension by terminal soft clips. A shift that would leave
 an empty range is filtered. Imported Cell Ranger fragments are already
 adjusted. The caller must record their coordinate state at import.
 KIRA-native insertions are at `start` and `end - 1`, including two events
@@ -52,17 +57,21 @@ format support and reference validation status.
 | `validate`, `fragment-stats`, `filter-fragments` | Fragment TSV, with plain or gzip output where applicable. Cache validation is selected with `validate --cache` |
 | `sort-fragments`, `dedup` | Lexical contig order and numeric coordinates with checked support aggregation. Configurable chunk target and temporary directory for external merge runs |
 | `barcode-correct` | Exact A/C/G/T whitelist matching, then unique one-substitution correction. A suffix following the first hyphen is preserved. Ambiguous and unmatched values error unless explicitly dropped. No quality-aware model |
-| `fragments` | Paired SAM and BAM through `kira-bam`. CRAM is delegated with an optional reference FASTA and still requires a validation fixture. Output is TSV or gzip |
-| `import-fragments`, `inspect`, `export-fragments`, `query` | Single-library KATAC with region and barcode access |
+| `fragments` | Paired SAM, BAM and CRAM through `kira-bam` with optional reference FASTA. External duplicate aggregation and optional verified lexicographic QNAME order |
+| `import-fragments`, `inspect`, `export-fragments`, `query` | Single-library KATAC with single and batch region or barcode access |
+| `index-fragments` | BGZF with BED TBI or CSI via HTSlib |
 | `qc`, `filter-cells` | Per-cell and library TSV, length histogram, optional aggregate TSS profile, JSON summary and HTML report. Cell filtering uses a minimum input-row count |
-| `matrix`, `select-features` | Peak/custom BED or fixed-width genome tiles. Matrix Market or gzip Peaks MEX with aligned `peaks.bed`. Feature selection exports a named report |
+| `matrix`, `select-features` | Peak/custom BED or fixed-width genome tiles. Matrix Market, KIRA MEX or 10x peak output. Tile labels are generated during export. Feature selection exports a named report |
 | `coverage`, `unify-peaks` | Sparse positive bedGraph depth and merged BED regions |
 | `call-peaks`, `consensus-peaks` | Global or masked multiscale insertion peak calls and distinct-sample overlap consensus. Output starts with BED4 followed by method-specific fields |
 | `annotate-peaks` | Gene body and promoter overlap plus nearest strand-oriented TSS distances, with ties |
 | `gene-activity` | BED6 gene body, upstream promoter or their union. Output is Matrix Market with gene regions and barcode sidecars |
 | `tfidf`, `lsi` | KIRA Peaks MEX to real Matrix Market with named axes and fitted TF-IDF parameters, then TSV embeddings, loadings, singular values and diagnostics |
+| `fit-lsi`, `project` | Portable reference weights, loadings and assay context. Query peaks align by identifier and coordinates |
+| `import-matrix`, `export-matrix` | [Cell Ranger ATAC and ARC MEX](TENX.md) with paired gene counts |
+| `interchange` | [Sparse and annotated interchange](INTERCHANGE.md) with NPZ, MTX, H5AD, Zarr and 10x HDF5 |
 | `merge-matrices` | Coordinate-checked raw counts with separate sample-scoped cell IDs and barcode provenance |
-| `motif-enrichment` | Hypergeometric enrichment from supplied peak-motif presence and explicit background |
+| `motif-enrichment` | Hypergeometric enrichment or [matched permutations with balance diagnostics](MOTIFS.md) |
 | `run` | Single-library import, QC, explicit cell filters and peak matrix, with optional TF-IDF and LSI |
 | `pseudobulk`, `differential` | KIRA Peaks MEX and keyed TSV metadata to sample-level counts and replicate-aware results |
 
@@ -102,7 +111,7 @@ through 1000 bp for both flanks. Windows clip to contig bounds. The score
 is center event density divided by flank event density across the supplied
 unique strand-aware sites. Signal unavailable from the selected inputs or
 zero denominator is written as `NA`. Mitochondrial aliases are specified
-by the caller.
+by the caller. See [QC profiles](QC_VALIDATION.md) for optional Signac and ArchR window conventions.
 
 ## ATAC matrix metadata
 
@@ -135,11 +144,12 @@ counting methods use their definitions above. The public PBMC subset matched
 SnapATAC2 2.10.0 for unweighted insertion counting by named peak and barcode.
 ArchR Arrow, Loupe, Cell Ranger pipeline and SnapATAC2 binary interchange
 remain outside the declared formats. The KIRA Peaks MEX shape, integer/real
-distinction and names were also exercised with SciPy. Additional readers for Cell Ranger ATAC/ARC, HDF5 and AnnData
-require independent validation.
+distinction and names were also exercised with SciPy. Independent readers verified TBI and CSI boundary queries in pysam 0.24.1
+and the public 10x ATAC count matrix in AnnData. The [bulk comparison](BULK_VALIDATION.md)
+covers sample-level permutation and multiple-testing arithmetic.
 
-FASTQ, 10x HDF5, H5AD, BigWig, TBI/CSI, GTF/GFF3, KREF, MACS3, motif
-scanning, chromVAR deviations, combined RNA/ATAC object integration, de novo multiplet
+FASTQ, BigWig, GTF/GFF3, KREF, MACS3, motif
+scanning, chromVAR deviations, joint RNA/ATAC modeling, de novo multiplet
 classification and multi-library fragment merging are
 outside the current command set. Unrecognized commands, flags and output
 formats fail explicitly.

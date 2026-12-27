@@ -46,6 +46,16 @@ errors below 1.3e-15 and projector errors below 1.1e-10. Labels and
 intervals in this numerical check were synthetic. This verifies the
 algebra on the tested counts, independent of biological interpretation.
 
+The [clustered-spectrum regression](../scripts/check_lsi_cluster.py) uses
+a 960 by 576 sparse matrix with 5,640 entries and four nearly equal
+leading singular values. For two seeds with block width 12, maximum
+relative singular error was 2.44e-15, subspace error 9.13e-14 and
+two-sided residual 4.85e-14. The held-out projection test uses reversed
+peak order and two queries with different depths from the ten reference
+cells. The largest component Gram error was 1.51e-14 with frozen Signac-1
+weights. Refitting IDF on the query gave an error of 7.86. Comparing Gram
+matrices avoids attributing a difference to arbitrary component signs.
+
 ## Pseudobulk and differential accessibility
 
 Pseudobulk sums exact integer counts by `sample_id` and optional metadata
@@ -92,5 +102,7 @@ hypothesis. Calculate the upper hypergeometric tail for its observed
 selected-peak overlap and apply BH over all supplied motifs, including
 motifs absent from the selected set. The method assumes exchangeability
 of peaks under the null. The supplied universe determines what was callable.
-Length, mappability, GC content and baseline accessibility are outside this
-model.
+For a conditional null, [matched permutations](MOTIFS.md) preserve
+the number selected within strata of GC, width, baseline accessibility,
+mappability and promoter status. Inspect the balance report before
+interpreting the empirical p-values.
