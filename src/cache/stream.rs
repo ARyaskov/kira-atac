@@ -88,7 +88,8 @@ fn spool(
     let mut last_fragment: Option<Fragment> = None;
     let mut last_contig = None;
     let mut maximum_end = 0;
-    for record in records {
+    for (ordinal, record) in records.enumerate() {
+        crate::resources::checkpoint(ordinal)?;
         let fragment = record?;
         if validate_order {
             fragment.validate()?;
@@ -274,6 +275,7 @@ pub(super) fn write(
         writer.write_all(&checksum.to_le_bytes())?;
         writer.flush()?;
     }
+    crate::resources::check_rss()?;
     temporary.as_file().sync_all()?;
     temporary
         .persist_noclobber(path)

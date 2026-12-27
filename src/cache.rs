@@ -455,6 +455,7 @@ impl Cache {
         let mut previous: Option<Row> = None;
         let mut contig_ranges = vec![0..0; self.contigs.len()];
         for id in 0..self.len() {
+            crate::resources::checkpoint(id)?;
             let row = self.row(id);
             if row.start >= row.end
                 || row.support == 0

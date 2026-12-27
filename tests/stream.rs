@@ -273,3 +273,30 @@ fn cumulative_scratch_quota_spans_cache_rows_postings_and_snapshots() {
     assert!(!invoke(len - 1, &read).status.success());
     assert!(invoke(len, &read).status.success());
 }
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn rss_guard_rejects_tiny_budgets_before_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("data"), "chr1\t0\t1\tb\t1\n").unwrap();
+    let invoke = |cap: &str| {
+        Command::new(env!("CARGO_BIN_EXE_kira-atac"))
+            .current_dir(dir.path())
+            .args([
+                "sort-fragments",
+                "--input",
+                "data",
+                "--output",
+                "result",
+                "--max-rss-bytes",
+                cap,
+            ])
+            .output()
+            .unwrap()
+    };
+    let tiny = invoke("1");
+    assert!(!tiny.status.success());
+    assert!(String::from_utf8_lossy(&tiny.stderr).contains("peak RSS"));
+    assert!(!dir.path().join("result").exists());
+    assert!(invoke("2147483648").status.success());
+}

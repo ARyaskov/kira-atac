@@ -73,6 +73,7 @@ fn visit_columns(
     }
     let names = cache.barcode_names();
     for (block, labels) in names.chunks(blocks.block_cells).enumerate() {
+        crate::resources::check_rss()?;
         let first = block * blocks.block_cells;
         let work = |start: usize, end: usize| -> Result<Vec<(usize, Column)>> {
             let mut accumulator = Accumulator::new();

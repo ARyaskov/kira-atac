@@ -285,11 +285,15 @@ fn write_file(
         }
     }
     file.close()?;
+    crate::resources::check_rss()?;
     if opts.to == Format::H5ad {
         fs::hard_link(dest, &opts.out)?;
     } else {
         crate::resources::charge(fs::metadata(&dest)?.len())?;
-        anndata::transcode(&dest, H5ad, &opts.out, Zarr)?;
+        let staged = tmp.join("matrix.zarr");
+        anndata::transcode(&dest, H5ad, &staged, Zarr)?;
+        crate::resources::check_rss()?;
+        fs::rename(staged, &opts.out)?;
     }
     Ok(())
 }

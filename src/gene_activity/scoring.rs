@@ -319,6 +319,7 @@ pub fn write_scores_with_reader(
     let mut line = Vec::new();
     let mut scores = BTreeMap::<usize, f64>::new();
     for cell in 0..names.len() {
+        crate::resources::checkpoint(cell)?;
         scores.clear();
         for fragment in cache.by_cell_id(cell) {
             for cut in [fragment.start, fragment.end - 1] {

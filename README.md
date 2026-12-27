@@ -171,7 +171,10 @@ matrices. `--max-workers` caps matrix and permutation threads.
 bound total resident memory. `--max-spool-bytes` limits each temporary
 Matrix Market body during block export, independently of cache snapshots,
 alignment sorting, and final compressed files. Reserve temporary space
-for these operations. See [compatibility](docs/COMPATIBILITY.md).
+for these operations. `--max-temp-bytes` accounts for cumulative scratch
+writes across stages. On Linux and macOS `--max-rss-bytes` checks peak
+RSS at native checkpoints. See [resource limits](docs/PERFORMANCE.md)
+for coverage and limitations.
 
 ## Documentation
 

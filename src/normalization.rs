@@ -891,6 +891,7 @@ fn write_lsi_vectors(
 }
 
 pub(crate) fn solver(options: &LsiOptions) -> Result<kira_matrix::SvdOptions> {
+    crate::resources::check_rss()?;
     let powers = options
         .max_iterations
         .checked_sub(1)
@@ -933,6 +934,7 @@ fn factors(
     counts: Option<&AccessibilityMatrix>,
     source: LsiSource,
 ) -> Result<LsiResult> {
+    crate::resources::check_rss()?;
     let k = options.components;
     let floor = svd.singular_values[0] * f64::EPSILON * features.len().max(barcodes.len()) as f64;
     if svd

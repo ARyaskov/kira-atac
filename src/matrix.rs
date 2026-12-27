@@ -348,6 +348,7 @@ pub(crate) fn write_mex_bundle(
     peaks.flush()?;
     drop(peaks);
     write_metadata(staged.path())?;
+    crate::resources::check_rss()?;
     fs::rename(staged.path(), dir)?;
     Ok(())
 }

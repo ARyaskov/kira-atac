@@ -27,6 +27,7 @@ pub(super) fn output(
         }
         writer.flush()?;
     }
+    kira_atac::resources::check_rss()?;
     temporary.as_file().sync_all()?;
     temporary
         .persist_noclobber(path)
@@ -50,6 +51,7 @@ pub(super) fn write_directory(
         .unwrap_or(Path::new("."));
     let stage = tempfile::tempdir_in(parent)?;
     populate(stage.path())?;
+    kira_atac::resources::check_rss()?;
     fs::rename(stage.path(), path)?;
     Ok(())
 }
@@ -131,6 +133,7 @@ impl Batch {
                 Ok(())
             })?;
         }
+        kira_atac::resources::check_rss()?;
         let mut links = Vec::new();
         let mut dirs = Vec::new();
         let result = (|| -> Result<()> {

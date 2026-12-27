@@ -136,6 +136,7 @@ fn spill(chunk: &mut [Fragment], directory: &Path, run: usize) -> Result<usize> 
         .checked_add(1)
         .ok_or_else(|| Error::Invalid("fragment sort run count exceeds supported range".into()))?;
     sort(chunk);
+    crate::resources::check_rss()?;
     let mut writer = binary_writer(&run_path(directory, 0, run))?;
     for record in chunk {
         write_binary(&mut writer, record)?;

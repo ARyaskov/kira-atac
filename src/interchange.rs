@@ -324,6 +324,7 @@ fn standalone_export(options: &Interchange, matrix: &AccessibilityMatrix) -> Res
         }
         _ => unreachable!("validated standalone format"),
     }
+    crate::resources::check_rss()?;
     tmp.persist_noclobber(&options.out)
         .map_err(|error| error.error)?;
     Ok(())
@@ -579,6 +580,7 @@ fn annotated_export(options: &Interchange, matrix: &AccessibilityMatrix) -> Resu
     })();
     wait_python(child)?;
     transfer?;
+    crate::resources::check_rss()?;
     if options.to == Format::Zarr {
         fs::rename(&staged, &options.out)?;
     } else {
@@ -640,6 +642,7 @@ fn shared_export(out: &Path, matrix: &AccessibilityMatrix) -> Result<()> {
     if out.symlink_metadata().is_ok() {
         return Err(invalid("shared-cache output already exists"));
     }
+    crate::resources::check_rss()?;
     fs::rename(staged.path(), out)?;
     Ok(())
 }

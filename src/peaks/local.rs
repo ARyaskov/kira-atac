@@ -198,7 +198,8 @@ impl<'a> LocalPlan<'a> {
         let mut fragment_count = 0_u64;
         let mut finished = HashSet::new();
         let mut seen = HashSet::new();
-        for item in fragments {
+        for (ordinal, item) in fragments.enumerate() {
+            crate::resources::checkpoint(ordinal)?;
             let row = item?;
             let fragment = match &row {
                 InputRow::Borrowed(r) => *r,
@@ -365,6 +366,7 @@ impl<'a> LocalPlan<'a> {
             let mask = self.masks.get(contig).unwrap_or(&empty_mask);
             let exposure = Exposure::new(mask, self.weights, contig);
             for block in blocks {
+                crate::resources::check_rss()?;
                 let start = block * width;
                 let central = start..start.saturating_add(width).min(length);
                 let halo = central.start.saturating_sub(radius)

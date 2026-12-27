@@ -438,6 +438,7 @@ pub fn import(options: Import) -> Result<()> {
     if rna.is_some() {
         fs::rename(stage.path().join("gex"), dest.join("gex"))?;
     }
+    crate::resources::check_rss()?;
     fs::rename(dest, options.out)?;
     Ok(())
 }

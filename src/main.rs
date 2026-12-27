@@ -163,6 +163,9 @@ fn run(mut command: Command, resources: limits::ResourceLimits) -> Result<()> {
                 for fragment in records(&input)? {
                     fragment?;
                     count += 1;
+                    if count.is_multiple_of(4096) {
+                        kira_atac::resources::check_rss()?;
+                    }
                 }
             }
             println!("valid fragment rows\t{count}");
@@ -1179,6 +1182,7 @@ fn run(mut command: Command, resources: limits::ResourceLimits) -> Result<()> {
             }
         }
     }
+    kira_atac::resources::check_rss()?;
     Ok(())
 }
 

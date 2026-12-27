@@ -183,3 +183,15 @@ Releasing a file does not refund the allowance. The existing
 charges its intermediate H5AD after creation, before publishing results.
 Staged output files, filesystem overhead and subprocess scratch are
 outside this counter. Use a quota on the scratch volume for a hard bound.
+
+## Peak resident memory guard
+
+`--max-rss-bytes N` checks the native process peak resident set at startup,
+during large loops, around the LSI solver, before principal publication
+steps and at command completion. Linux reports KiB and macOS reports bytes.
+Other platforms return an unsupported error when the guard is requested.
+This is a cooperative high-water check. It can detect a temporary peak
+after the allocation has been released. It cannot prevent an allocation,
+control subprocess memory, or retract stdout. Use operating-system
+isolation for strict enforcement and `--memory-budget` for solver and
+sort workspace planning. External libraries can allocate between checks.

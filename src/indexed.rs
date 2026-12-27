@@ -74,6 +74,7 @@ fn publish(
         )));
     }
     let target = sidecar(out, index);
+    crate::resources::check_rss()?;
     fs::hard_link(sidecar(&data, index), &target)?;
     if let Err(error) = fs::hard_link(&data, out) {
         fs::remove_file(target)?;

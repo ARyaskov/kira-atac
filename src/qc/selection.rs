@@ -39,7 +39,8 @@ pub fn call_stream(
     let index = super::FeatureIndex::new(peaks)?;
     let mut observed = HashSet::new();
     let mut totals = std::collections::HashMap::<String, (u64, u64)>::new();
-    for item in fragments {
+    for (ordinal, item) in fragments.enumerate() {
+        crate::resources::checkpoint(ordinal)?;
         let fragment = item?;
         super::validate_fragment((&fragment).into())?;
         let Some((&name, &length)) = lengths.get_key_value(fragment.contig.as_str()) else {
