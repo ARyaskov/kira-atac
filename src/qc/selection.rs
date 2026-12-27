@@ -10,19 +10,30 @@ use super::{CellQc, QcReport};
 use crate::fragment::{buffered_input, valid_identifier};
 use crate::{Error, Result};
 
-/// Background rank test for a single fragment library.
+/// Cell selection method for a single fragment library.
 #[derive(Args, Debug)]
 pub struct CallingPolicy {
     /// Known background barcodes observed in this library.
+    #[arg(
+        long,
+        required_unless_present = "peak_count_split",
+        conflicts_with = "peak_count_split"
+    )]
+    pub background_barcodes: Option<PathBuf>,
+    /// Exploratory log peak-count separation without significance testing.
     #[arg(long)]
-    pub background_barcodes: PathBuf,
-    #[arg(long)]
+    pub peak_count_split: bool,
+    #[arg(long, requires = "background_barcodes")]
     pub cell_call_max_q: Option<f64>,
-    #[arg(long)]
+    #[arg(long, requires = "background_barcodes")]
     pub cell_call_depth_bins_per_octave: Option<u32>,
-    #[arg(long, conflicts_with = "cell_call_depth_bins_per_octave")]
+    #[arg(
+        long,
+        requires = "background_barcodes",
+        conflicts_with = "cell_call_depth_bins_per_octave"
+    )]
     pub cell_call_exact_depth: bool,
-    #[arg(long)]
+    #[arg(long, requires = "background_barcodes")]
     pub cell_call_beta_binomial_diagnostics: bool,
 }
 
@@ -34,6 +45,18 @@ pub fn call_stream(
     sizes: &[(String, u64)],
     policy: &CallingPolicy,
     directory: &Path,
+) -> Result<()> {
+    call_stream_bounded(fragments, peaks, sizes, policy, directory, usize::MAX)
+}
+
+/// Limit the number of distinct observed barcodes before allocating new rows.
+pub fn call_stream_bounded(
+    fragments: impl Iterator<Item = Result<crate::fragment::Fragment>>,
+    peaks: &[crate::matrix::Feature],
+    sizes: &[(String, u64)],
+    policy: &CallingPolicy,
+    directory: &Path,
+    max_cells: usize,
 ) -> Result<()> {
     let lengths = super::contig_lengths(sizes)?;
     let index = super::FeatureIndex::new(peaks)?;
@@ -51,6 +74,9 @@ pub fn call_stream(
         }
         observed.insert(name);
         let hit = index.overlaps(name, fragment.start, fragment.end);
+        if totals.len() >= max_cells && !totals.contains_key(&fragment.barcode) {
+            return Err(invalid("barcode count exceeds axis limit"));
+        }
         let (depth, hits) = totals.entry(fragment.barcode).or_default();
         super::checked_add(depth, 1)?;
         super::checked_add(hits, u64::from(hit))?;
@@ -58,6 +84,59 @@ pub fn call_stream(
     if !peaks.iter().any(|p| observed.contains(p.contig.as_str())) {
         return Err(invalid("no shared fragment and peak contigs"));
     }
+    call_totals(totals, policy, directory)
+}
+
+/// Read fragment-body sufficient statistics, with one row per observed barcode.
+pub fn call_summary(
+    reader: impl BufRead,
+    policy: &CallingPolicy,
+    directory: &Path,
+    max_cells: usize,
+) -> Result<()> {
+    let mut lines = reader.lines();
+    if lines.next().transpose()?.as_deref() != Some("barcode\tfragments\tfragments_in_peaks") {
+        return Err(invalid("invalid barcode count header"));
+    }
+    let mut totals = std::collections::HashMap::new();
+    for (index, line) in lines.enumerate() {
+        crate::resources::checkpoint(index)?;
+        if index >= max_cells {
+            return Err(invalid("barcode count exceeds axis limit"));
+        }
+        let line = line?;
+        let mut row = line.split('\t');
+        let name = row.next().unwrap_or_default();
+        let parse = |field: Option<&str>| {
+            field
+                .and_then(|s| s.parse::<u64>().ok())
+                .ok_or_else(|| invalid(format!("invalid count on line {}", index + 2)))
+        };
+        let depth = parse(row.next())?;
+        let hits = parse(row.next())?;
+        if !valid_identifier(name)
+            || depth == 0
+            || hits > depth
+            || row.next().is_some()
+            || totals.insert(name.to_owned(), (depth, hits)).is_some()
+        {
+            return Err(invalid(format!(
+                "invalid or duplicate barcode counts on line {}",
+                index + 2
+            )));
+        }
+    }
+    if totals.is_empty() {
+        return Err(invalid("empty barcode counts"));
+    }
+    call_totals(totals, policy, directory)
+}
+
+fn call_totals(
+    totals: std::collections::HashMap<String, (u64, u64)>,
+    policy: &CallingPolicy,
+    directory: &Path,
+) -> Result<()> {
     let mut cells = Vec::with_capacity(totals.len());
     for (barcode, (depth, hits)) in totals {
         let mut row = super::CellAccumulator::new(&barcode, false, false, false, false).row;
@@ -87,7 +166,8 @@ pub fn call_stream(
         tss_profile: None,
     };
     let filters = CellFilters {
-        background_barcodes: Some(policy.background_barcodes.clone()),
+        background_barcodes: policy.background_barcodes.clone(),
+        peak_count_split: policy.peak_count_split,
         cell_call_max_q: policy.cell_call_max_q,
         cell_call_depth_bins_per_octave: policy.cell_call_depth_bins_per_octave,
         cell_call_exact_depth: policy.cell_call_exact_depth,
@@ -104,6 +184,9 @@ pub struct CellFilters {
     /// Plain or gzip table with one externally called barcode per line.
     #[arg(long, conflicts_with = "background_barcodes")]
     pub cell_barcodes: Option<PathBuf>,
+    /// Exploratory log peak-count separation without significance testing.
+    #[arg(long, conflicts_with_all=["cell_barcodes","background_barcodes"])]
+    pub peak_count_split: bool,
     /// Known background barcodes from this library for empirical FRiP cell calling.
     #[arg(long)]
     pub background_barcodes: Option<PathBuf>,
@@ -216,6 +299,11 @@ fn validate(report: &QcReport, filters: &CellFilters, min_tss: Option<f64>) -> R
             return Err(invalid(format!("{name} must be finite and nonnegative")));
         }
     }
+    if filters.peak_count_split
+        && (filters.cell_barcodes.is_some() || filters.background_barcodes.is_some())
+    {
+        return Err(invalid("choose only one barcode calling policy"));
+    }
     if filters.cell_barcodes.is_some() && filters.background_barcodes.is_some() {
         return Err(invalid(
             "choose either external cells or empirical cell calling",
@@ -250,7 +338,9 @@ fn validate(report: &QcReport, filters: &CellFilters, min_tss: Option<f64>) -> R
         ));
     }
     if report.cells.iter().any(|cell| {
-        (filters.min_frip.is_some() || filters.background_barcodes.is_some())
+        (filters.peak_count_split
+            || filters.min_frip.is_some()
+            || filters.background_barcodes.is_some())
             && cell.fragments_in_peaks.is_none()
     }) {
         return Err(invalid("fragment FRiP selection requires peak QC"));
@@ -615,7 +705,16 @@ pub fn select(
             "could not serialize background diagnostics: {error}"
         ))
     })?;
-    let calling = whitelist.is_some() || calibration.is_some();
+    let split = filters
+        .peak_count_split
+        .then(|| super::peak_split::fit(&report.cells))
+        .transpose()?;
+    if split.is_some() {
+        eprintln!(
+            "warning: exploratory peak-count calls have no FDR guarantee; validate against independent cell and background labels"
+        );
+    }
+    let calling = split.is_some() || whitelist.is_some() || calibration.is_some();
     let doublet_detection = doublets.is_some() || filters.flag_doublets_above_fragments.is_some();
     let present = |list: &Option<HashSet<String>>| {
         list.as_ref().map(|entries| {
@@ -656,7 +755,13 @@ pub fn select(
             min_tss_enrichment,
         );
         let criterion = calibration.as_ref().map(|result| result.evidence[index]);
-        let called = if let Some(entries) = &whitelist {
+        let called = if let Some(split) = &split {
+            let positive = cell.fragments_in_peaks.is_some_and(|k| k >= split.minimum);
+            if !positive {
+                reasons.push("below_peak_count_split");
+            }
+            Some(positive)
+        } else if let Some(entries) = &whitelist {
             let called = entries.contains(&cell.barcode);
             if !called {
                 reasons.push("not_in_called_barcodes");
@@ -740,7 +845,9 @@ pub fn select(
         );
     }
     let mut summary = writer(directory, "cell_selection.json")?;
-    let method = if whitelist.is_some() {
+    let method = if split.is_some() {
+        "log_peak_count_split"
+    } else if whitelist.is_some() {
         "external_barcodes"
     } else if background.is_some() {
         "depth_stratified_empirical_frip"
@@ -755,6 +862,10 @@ pub fn select(
     };
     let fields = [
         ("calling_method", format!(r#""{method}""#)),
+        (
+            "peak_count_split",
+            serde_json::to_string(&split).map_err(|e| invalid(e.to_string()))?,
+        ),
         ("observed_barcodes", report.cells.len().to_string()),
         ("called_cells", json(calling.then_some(called_cells))),
         ("retained_barcodes", retained.len().to_string()),

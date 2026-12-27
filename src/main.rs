@@ -145,14 +145,29 @@ fn run(mut command: Command, resources: limits::ResourceLimits) -> Result<()> {
             peaks,
             out,
             policy,
+            barcode_counts,
         } => {
-            let sizes = matrix::read_genome_sizes(input(&sizes)?)?;
-            let peaks = matrix::read_bed(input(&peaks)?)?;
-            validate_feature_bounds(&peaks, &sizes)?;
             write_directory(&out, |root| {
                 let dest = root.join("qc");
                 fs::create_dir(&dest)?;
-                qc::call_stream(records(&path)?, &peaks, &sizes, &policy, &dest)
+                if barcode_counts {
+                    return qc::call_summary(input(&path)?, &policy, &dest, limits.max_axis_len);
+                }
+                let sizes = matrix::read_genome_sizes(input(
+                    &sizes.ok_or_else(|| Error::Invalid("missing sizes".into()))?,
+                )?)?;
+                let peaks = matrix::read_bed(input(
+                    &peaks.ok_or_else(|| Error::Invalid("missing peaks".into()))?,
+                )?)?;
+                validate_feature_bounds(&peaks, &sizes)?;
+                qc::call_stream_bounded(
+                    records(&path)?,
+                    &peaks,
+                    &sizes,
+                    &policy,
+                    &dest,
+                    limits.max_axis_len,
+                )
             })?;
         }
         Command::Validate { input, cache } => {

@@ -11,8 +11,12 @@ use crate::matrix::{
 };
 use crate::{Error, Result};
 
+mod peak_split;
 mod selection;
-pub use selection::{CallingPolicy, CellFilters, call_stream, read_barcode_list, select};
+pub use selection::{
+    CallingPolicy, CellFilters, call_stream, call_stream_bounded, call_summary, read_barcode_list,
+    select,
+};
 
 /// Window and length conventions. Endpoint coordinates always follow the cache.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, serde::Serialize)]

@@ -4,6 +4,8 @@
 input has one QC row. By default, the matrix contains observed barcodes
 that pass the configured QC thresholds. Supply a list of called cells
 or enable empirical calling to record a biological cell call.
+For exploratory selection without controls, see
+[peak-count separation](PEAK_COUNT_SPLIT.md). It does not produce p-values.
 
 ## Import a callset
 

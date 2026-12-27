@@ -403,3 +403,117 @@ fn perfect_background_ties_can_make_the_nominal_floor_unreachable() {
     assert_eq!(report["cell_call_optimistic_upper_bound"], 0);
     assert_eq!(report["called_cells"], 0);
 }
+
+#[test]
+fn exploratory_split_matches_fragment_counts_and_workflow_without_p_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("sizes.tsv"), "chr1\t5000\n").unwrap();
+    fs::write(root.join("peaks.bed"), "chr1\t0\t2000\tpeak\n").unwrap();
+    let mut fragments = String::new();
+    for i in 0..40 {
+        for j in 0..if i < 20 { 10 } else { 1000 } {
+            fragments.push_str(&format!("chr1\t{j}\t{}\tb{i}\t2\n", j + 20));
+        }
+    }
+    fs::write(root.join("fragments.tsv"), fragments).unwrap();
+    let args = [
+        "--input",
+        "fragments.tsv",
+        "--peaks",
+        "peaks.bed",
+        "--sizes",
+        "sizes.tsv",
+    ];
+    let call = |dest: &str, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_kira-atac"))
+            .current_dir(root)
+            .args(["call-cells", "--peak-count-split", "--out", dest])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert_success(call("stream", &args));
+    assert_success(call(
+        "counts",
+        &["--input", "stream/qc/cells.tsv", "--barcode-counts"],
+    ));
+    assert_success(workflow(root, &["--peak-count-split"]));
+    let decisions = fs::read_to_string(root.join("stream/qc/barcode_decisions.tsv")).unwrap();
+    for line in decisions.lines().skip(1) {
+        let fields: Vec<_> = line.split('\t').collect();
+        assert_eq!(
+            fields[1] == "true",
+            fields[0][1..].parse::<usize>().unwrap() >= 20
+        );
+        assert_eq!(&fields[6..8], ["NA", "NA"]);
+    }
+    for name in ["stream", "counts", "out"] {
+        let base = root.join(name).join("qc");
+        assert_eq!(
+            fs::read_to_string(base.join("barcode_decisions.tsv")).unwrap(),
+            decisions
+        );
+        let json: serde_json::Value =
+            serde_json::from_slice(&fs::read(base.join("cell_selection.json")).unwrap()).unwrap();
+        assert_eq!(json["called_cells"], 20);
+        assert_eq!(json["peak_count_split"]["minimum"], 100);
+    }
+    for mut limited in [
+        args.to_vec(),
+        vec!["--input", "stream/qc/cells.tsv", "--barcode-counts"],
+    ] {
+        limited.extend(["--max-axis", "39"]);
+        let err = call("limit", &limited);
+        assert!(String::from_utf8_lossy(&err.stderr).contains("exceeds axis limit"));
+        assert!(!root.join("limit").exists());
+    }
+    for extra in ["--cell-call-exact-depth", "--background-barcodes=known"] {
+        let mut bad = args.to_vec();
+        bad.push(extra);
+        assert!(!call("conflict", &bad).status.success());
+    }
+}
+
+#[test]
+fn split_rejects_ambiguous_and_inconsistent_counts_before_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let good: String = (0..40)
+        .map(|i| format!("b{i}\t1000\t{}\n", if i < 20 { 10 } else { 1000 }))
+        .collect();
+    let run = |body: &str| {
+        fs::write(
+            root.join("in"),
+            format!("barcode\tfragments\tfragments_in_peaks\n{body}"),
+        )
+        .unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_kira-atac"))
+            .current_dir(root)
+            .args([
+                "call-cells",
+                "--peak-count-split",
+                "--input",
+                "in",
+                "--barcode-counts",
+                "--out",
+                "out",
+            ])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(!root.join("out").exists());
+    };
+    for extra in [
+        "b1\t2\t1\n",
+        "new\t1\t2\n",
+        "new\t0\t0\n",
+        "new\t1\t1.0\n",
+        "new\t1\t1\textra\n",
+    ] {
+        run(&format!("{good}{extra}"));
+    }
+    run(&good.replace("\t1000\n", "\t50\n"));
+    run(&good.replace("\t1000\n", "\t10\n"));
+    run(&good.lines().take(39).collect::<Vec<_>>().join("\n"));
+}

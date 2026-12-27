@@ -16,14 +16,17 @@ pub(super) struct Cli {
 pub(super) enum Command {
     /// Import, quality-control, filter and analyze a single fragment library.
     Run(Box<RunFiles>),
-    /// Call barcodes from fragment FRiP in one pass without a cache or matrix.
+    /// Call barcodes from fragments or per-barcode peak counts.
     CallCells {
         #[arg(long)]
         input: PathBuf,
-        #[arg(long)]
-        sizes: PathBuf,
-        #[arg(long)]
-        peaks: PathBuf,
+        /// Input is a cells.tsv count table instead of fragments.
+        #[arg(long, conflicts_with_all=["sizes","peaks"])]
+        barcode_counts: bool,
+        #[arg(long, required_unless_present = "barcode_counts")]
+        sizes: Option<PathBuf>,
+        #[arg(long, required_unless_present = "barcode_counts")]
+        peaks: Option<PathBuf>,
         #[arg(long)]
         out: PathBuf,
         #[command(flatten)]

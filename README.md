@@ -60,7 +60,9 @@ collapsed. Unknown and uncollapsed inputs report `NA` for the duplicate
 fraction. Read support in excess of the row count is reported separately.
 
 Use `run --cell-barcodes` with a filtered barcode list or supply independent
-background controls for [empirical calling](docs/CELL_CALLING.md). The
+background controls for [empirical calling](docs/CELL_CALLING.md).
+For exploratory recovery, see the [peak-count split and its measured error tradeoffs](docs/PEAK_COUNT_SPLIT.md).
+The
 default filter retains observed barcodes by QC thresholds. Use
 `call-peaks --method local` with masks for [local enrichment](docs/PEAKS.md).
 For a single-pass FRiP test use `call-cells` with known background
