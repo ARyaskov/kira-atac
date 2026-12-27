@@ -54,3 +54,22 @@ archive would additionally test original gene identifiers and loci.
 ```sh
 python scripts/check_multiome.py target/debug/kira-atac pbmcMultiome.SeuratData/data
 ```
+
+The ARC archive check reads the original vendor feature and barcode tables
+and takes a bounded prefix of stored count entries. It preserves every
+vendor feature row, including Gene Expression TSS loci, and the corresponding
+barcodes in source order. It checks exact named entries after import and
+export. This fixture checks vendor compatibility without making a claim
+about peak calling or cell classification.
+
+```sh
+python scripts/check_arc_archive.py target/debug/kira-atac filtered_feature_bc_matrix.tar.gz
+```
+
+The original [Cell Ranger ARC 2.0.0 filtered MEX archive for
+`pbmc_granulocyte_sorted_10k`](https://cf.10xgenomics.com/samples/cell-arc/2.0.0/pbmc_granulocyte_sorted_10k/pbmc_granulocyte_sorted_10k_filtered_feature_bc_matrix.tar.gz)
+has 180,488 feature rows. KIRA imported and re-exported all these feature
+labels, 10 original barcodes referenced by the prefix, and all 100,000 counts
+in the test. The round trip also preserved the 13 Gene Expression rows with
+an empty contig and the vendor's missing TSS coordinates. The test selected a
+prefix of stored entries and did not process the full matrix.
