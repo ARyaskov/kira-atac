@@ -227,7 +227,13 @@ fn local_analysis(
         Some(_) => return Err(invalid("choose either background bounds or a fixed rho")),
     };
     let plan = local::LocalPlan::new(sizes, options, &masks, test, weights.as_ref())?;
-    for peak in call(&plan)? {
+    let peaks = call(&plan)?;
+    if peaks.is_empty() && bounds.is_some() {
+        eprintln!(
+            "warning: no local peaks passed the calibrated bounds; check background transfer and sensitivity before interpreting an empty result"
+        );
+    }
+    for peak in peaks {
         let (start, end) = match design.peak_boundaries {
             PeakBoundaries::Refined => (peak.start, peak.end),
             PeakBoundaries::Tested => (peak.test.start, peak.test.end),

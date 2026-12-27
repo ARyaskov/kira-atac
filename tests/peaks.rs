@@ -543,6 +543,11 @@ fn background_bounds_reserve_error_and_check_radius_coverage() {
         unconditional
     );
 
+    fixture.write("bounds.tsv", "calibration_error\t0.02\nbin_size\t100\nradius\tleft_rho_upper\tright_rho_upper\n200\t1\t1\n300\t1\t1\n");
+    let empty = fixture.peaks("empty.bed", &base);
+    assert!(empty.status.success());
+    assert!(String::from_utf8_lossy(&empty.stderr).contains("check background transfer"));
+    assert!(fs::read(fixture.path("empty.bed")).unwrap().is_empty());
     for invalid in ["NaN", "0.05", "1"] {
         fixture.write(
             "bounds.tsv",
