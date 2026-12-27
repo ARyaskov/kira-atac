@@ -186,6 +186,96 @@ fn count_feature(
     Ok(())
 }
 
+/// Count an unsorted fragment stream using one sparse accumulator per barcode.
+/// Identical rows are separate events. No deduplication or cache identity is inferred.
+pub fn from_stream(
+    records: impl Iterator<Item = Result<Fragment>>,
+    features: Vec<Feature>,
+    sizes: &[(String, u64)],
+    options: &MatrixOptions,
+    limits: kira_scio::ReadLimits,
+) -> Result<AccessibilityMatrix> {
+    validate_options(options)?;
+    if features.len() > limits.max_axis_len {
+        return Err(Error::Invalid("feature axis exceeds --max-axis".into()));
+    }
+    let lengths = contig_lengths(sizes)?;
+    let index = FeatureIndex::new(&features)?;
+    let mut used = HashSet::new();
+    let mut columns = HashMap::<String, Accumulator>::new();
+    let mut entries = 0;
+    for (ordinal, item) in records.enumerate() {
+        crate::resources::checkpoint(ordinal)?;
+        let row = item?;
+        let Some((&chrom, &length)) = lengths.get_key_value(row.contig.as_str()) else {
+            return Err(Error::Invalid(
+                "fragment contig missing from dictionary".into(),
+            ));
+        };
+        if row.end > length {
+            return Err(Error::Invalid("fragment exceeds contig length".into()));
+        }
+        used.insert(chrom);
+        let n = columns.len();
+        if n >= limits.max_axis_len && !columns.contains_key(&row.barcode) {
+            return Err(Error::Invalid("cell axis exceeds --max-axis".into()));
+        }
+        let column = match columns.get_mut(&row.barcode) {
+            Some(c) => c,
+            None => columns.entry(row.barcode.clone()).or_default(),
+        };
+        let f = FragmentRef::from(&row);
+        validate_fragment(f)?;
+        let visitor = |id, start, end| {
+            let before = column.len();
+            if let Err(e) = add(column, options, f, id, start, end) {
+                return ControlFlow::Break(e);
+            }
+            entries += column.len() - before;
+            if entries > limits.max_entries {
+                return ControlFlow::Break(Error::Invalid(
+                    "sparse count exceeds --max-entries".into(),
+                ));
+            }
+            ControlFlow::Continue(())
+        };
+        if let ControlFlow::Break(e) = index.visit(chrom, f.start, f.end, visitor) {
+            return Err(e);
+        }
+    }
+    if !features.iter().any(|f| used.contains(f.contig.as_str())) {
+        return Err(Error::Invalid(
+            "no shared fragment and feature contigs".into(),
+        ));
+    }
+    drop(index);
+    let mut columns = columns.into_iter().collect::<Vec<_>>();
+    columns.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let mut names = Vec::with_capacity(columns.len());
+    let mut offsets = vec![0];
+    let mut rows = Vec::with_capacity(entries);
+    let mut values = Vec::with_capacity(entries);
+    for (name, column) in columns {
+        names.push(name);
+        let mut items = column.into_iter().collect::<Vec<_>>();
+        items.sort_unstable_by_key(|item| item.0);
+        for (id, count) in items {
+            rows.push(id);
+            values.push(count);
+        }
+        offsets.push(rows.len() as u64);
+    }
+    let mut matrix = AccessibilityMatrix::from_compact(features, names, offsets, rows, values)?;
+    let mut context = crate::provenance::Provenance::new(options);
+    context.sizes_sha256 = Some(
+        crate::reference::Identity::new(sizes, None)?
+            .sizes()
+            .to_owned(),
+    );
+    matrix.provenance = Some(context);
+    Ok(matrix)
+}
+
 /// Staged Matrix Market body. Only the current ordered block and axis labels are resident.
 pub struct MatrixSpool<'a> {
     features: &'a [Feature],

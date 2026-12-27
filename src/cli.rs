@@ -449,6 +449,9 @@ pub(super) enum Command {
     },
     /// Construct a sparse features-by-cells matrix from a KATAC cache.
     Matrix {
+        /// Count unsorted TSV fragments directly, declaring their coordinate state.
+        #[arg(long, value_enum, requires_all=["sizes","features"], conflicts_with_all=["deduplication","bin_size","threads","block_cells"])]
+        fragment_coordinates: Option<CoordinateState>,
         #[command(flatten)]
         blocks: matrix::Blocks,
         /// Declare whether duplicate fragment rows were collapsed upstream.

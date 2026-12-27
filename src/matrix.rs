@@ -2,7 +2,8 @@
 
 mod blocked;
 pub use blocked::{
-    Blocks, MatrixSpool, SpoolOptions, from_cache, spool_features, spool_tiles, tiles_from_cache,
+    Blocks, MatrixSpool, SpoolOptions, from_cache, from_stream, spool_features, spool_tiles,
+    tiles_from_cache,
 };
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};

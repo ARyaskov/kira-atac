@@ -1084,6 +1084,7 @@ fn run(mut command: Command, resources: limits::ResourceLimits) -> Result<()> {
             batch.publish()?;
         }
         Command::Matrix {
+            fragment_coordinates,
             blocks,
             deduplication,
             contig_aliases,
@@ -1097,6 +1098,37 @@ fn run(mut command: Command, resources: limits::ResourceLimits) -> Result<()> {
             weight_by_support,
             format,
         } => {
+            if let Some(coordinates) = fragment_coordinates {
+                if !matches!(matrix_type, MatrixType::Peaks | MatrixType::Custom)
+                    || !matches!(format, MatrixFormat::Mex | MatrixFormat::MatrixMarket)
+                {
+                    return Err(invalid(
+                        "direct fragment counting supports peaks or custom intervals and KIRA MEX or Matrix Market output",
+                    ));
+                }
+                let sizes = matrix::read_genome_sizes(input(
+                    &sizes.ok_or_else(|| invalid("missing sizes"))?,
+                )?)?;
+                let regions = ReferenceContext::read(contig_aliases.as_deref())?
+                    .features(&features.ok_or_else(|| invalid("missing features"))?)?;
+                validate_feature_bounds(&regions, &sizes)?;
+                let counts = matrix::from_stream(
+                    records(&path)?,
+                    regions,
+                    &sizes,
+                    &MatrixOptions {
+                        counting,
+                        weight_by_support,
+                        coordinates,
+                    },
+                    limits,
+                )?;
+                return if matches!(format, MatrixFormat::Mex) {
+                    counts.write_mex(&out)
+                } else {
+                    output(&out, |w| counts.write_matrix_market(w))
+                };
+            }
             let cache = Cache::open(path)?;
             let options = MatrixOptions {
                 counting,

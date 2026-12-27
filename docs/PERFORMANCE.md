@@ -195,3 +195,25 @@ after the allocation has been released. It cannot prevent an allocation,
 control subprocess memory, or retract stdout. Use operating-system
 isolation for strict enforcement and `--memory-budget` for solver and
 sort workspace planning. External libraries can allocate between checks.
+
+## Direct sparse counting
+
+Use `matrix --input - --fragment-coordinates tn5-adjusted --type peaks
+--features peaks.bed --sizes genome.sizes --out counts` to aggregate an
+unsorted fragment stream without a KATAC cache. The same interval and
+counting rules apply to `--type custom`. All observed barcodes are kept.
+Rows are independent observations and deduplication is unknown. This
+path records the dictionary digest without claiming sample or fragment
+identity. Use a cache when those provenance fields are required.
+
+The working set grows with the number of barcodes, distinct nonzero
+entries and the BED index. The command enforces `--max-axis` and
+`--max-entries` during aggregation. A broad feature table with many
+overlaps may be better served by the indexed, blocked path.
+
+`python3 scripts/check_stream_pipeline.py target/debug/kira-atac` streams
+100 million rows through a 128-feature by 96-barcode workload, checks
+lazy Signac-1 LSI against a NumPy Gram matrix, and validates both native
+H5AD and Zarr through Python AnnData. Build with `--features native-anndata`.
+The repeating block isolates growth with row count. The test does not
+model the sparsity pattern of an atlas.

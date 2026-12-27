@@ -111,3 +111,37 @@ fn numeric_cell_blocks_match_the_interval_oracle_for_all_units() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn unsorted_stream_matches_exact_units_and_rejects_growth_past_limits() -> Result<()> {
+    let rows =
+        FragmentReader::new(&b"c\t1\t4\tZ\t5\nc\t6\t8\tA\t1\nc\t1\t4\tZ\t5\nc\t0\t2\tB\t2\n"[..])?
+            .collect::<Result<Vec<_>>>()?;
+    let regions = matrix::read_bed("c\t0\t5\ta\nc\t3\t4\tb\n".as_bytes())?;
+    let sizes = vec![("c".into(), 10)];
+    for counting in [Fragment, Insertion, PairedInsertion, Coverage, Binary] {
+        let options = MatrixOptions {
+            counting,
+            coordinates: CoordinateState::Tn5Adjusted,
+            weight_by_support: false,
+        };
+        let build = |a, e| {
+            matrix::from_stream(
+                rows.iter().cloned().map(Ok),
+                regions.clone(),
+                &sizes,
+                &options,
+                kira_scio::ReadLimits {
+                    max_axis_len: a,
+                    max_entries: e,
+                    ..Default::default()
+                },
+            )
+        };
+        let expected = matrix::build(&rows, &regions, &options)?;
+        assert_eq!(build(3, expected.values().len())?, expected);
+        assert!(build(2, 20).is_err());
+        assert!(build(3, expected.values().len() - 1).is_err());
+    }
+    Ok(())
+}
