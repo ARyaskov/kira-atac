@@ -275,6 +275,17 @@ enum Command {
         #[arg(long, conflicts_with_all = ["method", "scale"])]
         idf: Option<PathBuf>,
     },
+    /// Import Cell Ranger counts, retaining paired RNA columns for ARC.
+    ImportMatrix(Box<kira_atac::tenx::Import>),
+    /// Export a KIRA peak bundle as Cell Ranger MEX.
+    ExportMatrix {
+        #[arg(long)]
+        input: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, value_enum)]
+        format: kira_atac::tenx::Profile,
+    },
     /// Convert annotated ATAC layers and sparse exchange formats.
     Interchange(Box<kira_atac::interchange::Interchange>),
     /// Fit a portable LSI model from reference counts.
@@ -430,7 +441,7 @@ enum Command {
         counting: CountingStrategy,
         #[arg(long)]
         weight_by_support: bool,
-        #[arg(long, value_enum, default_value = "10x")]
+        #[arg(long, value_enum, default_value = "kira-mex")]
         format: MatrixFormat,
     },
 }
@@ -524,8 +535,12 @@ enum MatrixType {
 
 #[derive(Clone, ValueEnum)]
 enum MatrixFormat {
-    #[value(name = "10x")]
+    #[value(name = "kira-mex", alias = "10x")]
     Mex,
+    #[value(name = "10x-atac")]
+    Atac,
+    #[value(name = "10x-arc")]
+    Arc,
     MatrixMarket,
 }
 
@@ -1522,6 +1537,14 @@ fn run(command: Command) -> Result<()> {
             };
             normalized.write_mex(&out)?;
         }
+        Command::ImportMatrix(options) => kira_atac::tenx::import(*options)?,
+        Command::ExportMatrix { input, out, format } => {
+            let m = normalization::read_mex(&input)?;
+            let gex = input.join("gex");
+            write_directory(&out, |dir| {
+                kira_atac::tenx::export(&m, format, dir, gex.exists().then_some(gex.as_path()))
+            })?;
+        }
         Command::Interchange(options) => kira_atac::interchange::convert(*options)?,
         Command::FitLsi {
             input,
@@ -1799,6 +1822,9 @@ fn run(command: Command) -> Result<()> {
                     )?;
                     return match format {
                         MatrixFormat::Mex => tiles.write_mex(&out),
+                        MatrixFormat::Atac | MatrixFormat::Arc => {
+                            Err(invalid("10x peak export requires peak features"))
+                        }
                         MatrixFormat::MatrixMarket => {
                             output(&out, |w| tiles.write_matrix_market(w))
                         }
@@ -1813,6 +1839,18 @@ fn run(command: Command) -> Result<()> {
             let matrix = matrix.with_source(&cache, sizes.as_deref(), deduplication)?;
             match format {
                 MatrixFormat::Mex => matrix.write_mex(&out)?,
+                MatrixFormat::Atac | MatrixFormat::Arc => write_directory(&out, |dir| {
+                    kira_atac::tenx::export(
+                        &matrix,
+                        if matches!(format, MatrixFormat::Atac) {
+                            kira_atac::tenx::Profile::Atac
+                        } else {
+                            kira_atac::tenx::Profile::Arc
+                        },
+                        dir,
+                        None,
+                    )
+                })?,
                 MatrixFormat::MatrixMarket => {
                     output(&out, |writer| matrix.write_matrix_market(writer))?
                 }

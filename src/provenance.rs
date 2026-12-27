@@ -74,6 +74,24 @@ impl Provenance {
         }
     }
 
+    pub(crate) fn tenx(sample: String, library: String, reference: String) -> Result<Self> {
+        if [&sample, &library, &reference]
+            .iter()
+            .any(|s| !crate::matrix::valid_label(s))
+        {
+            return Err(Error::Invalid("invalid source labels".into()));
+        }
+        let mut p = Self::new(&MatrixOptions {
+            counting: CountingStrategy::Insertion,
+            coordinates: crate::fragment::CoordinateState::Tn5Adjusted,
+            weight_by_support: false,
+        });
+        p.sources = vec![Source { sample, library }];
+        p.reference = Some(reference);
+        p.deduplication = Deduplication::Collapsed;
+        Ok(p)
+    }
+
     pub(crate) fn source(&mut self, cache: &Cache, sizes: Option<&[(String, u64)]>) -> Result<()> {
         let meta = cache.metadata();
         if self.coordinate_state != meta.coordinate_state.to_string() {

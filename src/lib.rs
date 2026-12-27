@@ -32,6 +32,7 @@ pub mod pseudobulk;
 pub mod qc;
 pub mod reference;
 mod resampling;
+pub mod tenx;
 
 pub use hardware::{Backend, Hardware};
 use std::{fmt, io};
