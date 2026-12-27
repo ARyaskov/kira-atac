@@ -75,3 +75,49 @@ and peak width affect these metrics. None measures biological FDR.
 - [GEO Donor 1](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSM5390933)
 - [GEO Donor 2](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSM5390934)
 - [UCSC hg19 reference sizes](https://hgdownload.soe.ucsc.edu/goldenPath/hg19/bigZips/hg19.chrom.sizes)
+
+## Equal-depth reproducibility
+
+For each donor sample six million fragments uniformly without replacement.
+Select study barcodes and collapse collisions first. The sampling
+probability on each row is the remaining quota divided by the number
+of remaining eligible rows. This preserves coordinate order and uses
+constant additional space. The checker rejects incorrect input totals.
+The reported cell count is the study cohort before thinning.
+
+~~~sh
+python -B scripts/check_geo_donor_peaks.py call target/debug/kira-atac \
+  donor1.fragments.tsv.gz hg19.chrom.sizes study-cells.gz a.bed \
+  --donor Donor1 --subsample 6652802 6000000 8361
+python -B scripts/check_geo_donor_peaks.py call target/debug/kira-atac \
+  donor2.fragments.tsv.gz hg19.chrom.sizes study-cells.gz b.bed \
+  --donor Donor2 --subsample 11214827 6000000 8362
+python -B scripts/check_geo_donor_peaks.py compare target/debug/kira-atac \
+  study-peaks.bed.gz a.bed b.bed
+~~~
+
+Reuse the same samples for all background policies by preserving the
+seeds, row order and Python version. Use fresh output paths. Repeat with
+`--rho 0.06` and then with `--bounds donor2.bounds.tsv` for Donor1 and
+`--bounds donor1.bounds.tsv` for Donor2. These files come from the
+[autosomal background control analysis](LOCAL_PEAK_BACKGROUND.md).
+The upper bounds also apply to X in this transfer experiment. Transfer
+across depth, chromosomes and barcode populations is an assumption.
+
+The matched comparison used Python 3.14.3, the default 500-base
+tested bins, 5,000 and 20,000 base radii and q <= 0.05. The independent
+sweep agreed with the public consensus command in all three runs.
+
+| Background | Donor 1 bins | Donor 2 bins | Shared bases | Jaccard |
+| --- | ---: | ---: | ---: | ---: |
+| Binomial | 59,058 | 58,566 | 24,928,500 | 0.7357 |
+| Fixed rho 0.06 | 5,046 | 5,158 | 2,202,000 | 0.7593 |
+| Other donor's upper bounds | 0 | 2 | 0 | 0 |
+
+The fixed background retained less than a tenth of the shared bases
+despite a higher Jaccard index. Upper bounds eliminated all reproducible
+calls. One of the two remaining bins touched the pooled study peaks.
+Two empty callsets would have an undefined Jaccard index, reported
+as JSON `null`. Matching total fragment counts leaves cell composition,
+cell count and per-cell depth uncontrolled. This is a single draw
+per donor. The assay lacks independent positive labels for sensitivity.

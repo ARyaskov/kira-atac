@@ -12,7 +12,7 @@ import tempfile
 
 def run(binary, root):
     script = Path(__file__).with_name("check_geo_donor_peaks.py")
-    driver = [sys.executable, script]
+    driver = [sys.executable, "-B", script]
     (root / "hg19.sizes").write_text("".join(
         f"chr{i}\t100000\n" for i in [*range(1, 23), "X", "Y"]
     ))
@@ -39,6 +39,22 @@ def run(binary, root):
         actual = json.loads(subprocess.check_output(args, cwd=root, text=True))
         assert actual["selected_rows"] == 440 and actual["source_rows"] == 1320
         assert actual["selected_cells"] == 1 and actual["peaks"] == 22
+        thin = args.copy()
+        thin[-3] = "sample.bed"
+        thin.extend(["--subsample", "440", "330", "923"])
+        report = json.loads(subprocess.check_output(thin, cwd=root, text=True))
+        assert report["selected_rows"] == 330 and report["source_rows"] == 1320
+        assert report["subsample"] == [440, 330, 923]
+        thin[-7] = "replicate.bed"
+        subprocess.check_output(thin, cwd=root)
+        assert (root / "sample.bed").read_bytes() == (root / "replicate.bed").read_bytes()
+        (root / "sample.bed").unlink()
+        (root / "replicate.bed").unlink()
+        for total in ("439", "441"):
+            thin[-3] = total
+            failure = subprocess.run(thin, cwd=root, text=True, capture_output=True)
+            assert failure.returncode and "eligible fragments than declared" in failure.stderr
+            assert not (root / "replicate.bed").exists()
         # One barcode swap leaves row count and widths intact but drops the called cells.
         altered = args.copy()
         altered[-1] = f"Donor{3-donor}"
@@ -54,6 +70,15 @@ def run(binary, root):
     assert consensus["Donor1"]["study_jaccard"] == 1 / 22
     assert consensus["Donor1"]["bins_overlapping_study"] == 1
     assert consensus["Donor1"]["study_intervals_overlapping_calls"] == 1
+    (root / "empty-a.bed").touch()
+    (root / "empty-b.bed").touch()
+    for other, expected in (("empty-b.bed", None), ("donor1.bed", 0.0)):
+        result = json.loads(subprocess.check_output(
+            [*driver, "compare", binary, "reference.bed", "empty-a.bed", other],
+            cwd=root, text=True))
+        assert result["shared_bases"] == 0
+        assert result["between_donor_jaccard"] == expected
+        assert result["Donor1"]["study_jaccard"] == 0.0
     from check_geo_donor_peaks import hit_count
     assert hit_count([("c", 0, 5), ("c", 5, 7), ("c", 7, 10)],
                      {"c": [(5, 7)]}) == 1

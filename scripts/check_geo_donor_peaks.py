@@ -8,6 +8,7 @@ import csv
 import gzip
 import json
 from pathlib import Path
+import random
 import re
 import subprocess
 import sys
@@ -43,9 +44,29 @@ def cells(path, donor):
     return result
 
 
-def stage_cuts(stream, target, selected, lengths):
+class Subsample:
+    """Draw a uniform subset without replacement, preserving input order."""
+
+    def __init__(self, total, target, seed):
+        if not 0 < target <= total:
+            raise ValueError("require 0 < target <= eligible rows")
+        self.total = total
+        self.target = target
+        self.rng = random.Random(seed)
+
+    def take(self):
+        if not self.total:
+            raise ValueError("more eligible fragments than declared")
+        retain = self.rng.randrange(self.total) < self.target
+        self.total -= 1
+        self.target -= int(retain)
+        return retain
+
+
+def stage_cuts(stream, target, selected, lengths, sample=None):
     seen = set()
     counts = Counter()
+    observed = set()
     current = None
     last_start = -1
     unique = set()
@@ -62,8 +83,9 @@ def stage_cuts(stream, target, selected, lengths):
         if not 0 <= start < end <= lengths[chrom]:
             raise ValueError("fragment disagrees with the hg19 dictionary")
         if chrom != current:
-            if chrom in counts:
+            if chrom in observed:
                 raise ValueError("input repeats a primary contig group")
+            observed.add(chrom)
             current, last_start = chrom, -1
         if start < last_start:
             raise ValueError("input is not position-sorted")
@@ -76,15 +98,20 @@ def stage_cuts(stream, target, selected, lengths):
         if pair in unique:
             continue
         unique.add(pair)
-        target.write(f"{chrom}\t{start}\t{end}\t{barcode}\t1\n")
         seen.add(barcode)
+        if sample is not None and not sample.take():
+            continue
+        target.write(f"{chrom}\t{start}\t{end}\t{barcode}\t1\n")
         counts[chrom] += 1
+    if sample is not None and (sample.total or sample.target):
+        raise ValueError("fewer eligible fragments than declared")
     if seen != selected:
         raise ValueError(f"missing {len(selected - seen)} annotated cells")
     return rows, counts
 
 
 def call(args):
+    sample = Subsample(*args.subsample) if args.subsample else None
     selected = cells(args.cells, args.donor)
     lengths = {c: int(n) for c, n in map(str.split, args.sizes.read_text().splitlines())
                if c in PRIMARY}
@@ -103,9 +130,11 @@ def call(args):
                    "--peak-boundaries", "tested"]
         if args.rho is not None:
             command.extend(["--background-rho", str(args.rho)])
+        if args.bounds is not None:
+            command.extend(["--background-rho-bounds", args.bounds])
         with subprocess.Popen(command, stdin=subprocess.PIPE, text=True) as process:
             with gzip.open(fileobj_for(args.fragments), mode="rt") as stream:
-                rows, counts = stage_cuts(stream, process.stdin, selected, lengths)
+                rows, counts = stage_cuts(stream, process.stdin, selected, lengths, sample)
             process.stdin.close()
             if process.wait():
                 raise RuntimeError(f"peak caller failed with exit {process.returncode}")
@@ -114,6 +143,7 @@ def call(args):
         out.rename(args.output)
     print(json.dumps({"sample": SAMPLES[args.donor], "source_rows": rows,
                       "selected_cells": len(selected), "selected_rows": sum(counts.values()),
+                      "subsample": args.subsample,
                       "contigs": sorted(counts), "peaks": sum(1 for _ in bed(args.output))}))
 
 
@@ -137,8 +167,6 @@ def hit_count(bins, territory_by_chrom):
 
 def compare(args):
     a, b = (union(bed(path)) for path in args.called)
-    if not a or not b:
-        raise ValueError("both libraries must produce peaks")
     study = [(c, l, r) for c, l, r in bed(args.study_peaks) if c in PRIMARY]
     reference = union(study)
     if not reference:
@@ -152,8 +180,9 @@ def compare(args):
         if union(bed(out)) != union(overlap):
             raise ValueError("consensus differs from independent interval sweep")
     common = sum(r - l for _, l, r in overlap)
-    result = {"shared_bases": common, "between_donor_jaccard":
-              common / (territory(a) + territory(b) - common)}
+    combined = territory(a) + territory(b) - common
+    result = {"shared_bases": common,
+              "between_donor_jaccard": common / combined if combined else None}
     result["study_intervals"] = len(study)
     result["study_bases"] = territory(reference)
     for donor, called, path in zip(SAMPLES, [a, b], args.called, strict=True):
@@ -173,7 +202,11 @@ def main():
     for name in ["binary", "fragments", "sizes", "cells", "output"]:
         caller.add_argument(name, type=Path)
     caller.add_argument("--donor", required=True, choices=SAMPLES)
-    caller.add_argument("--rho", type=float)
+    background = caller.add_mutually_exclusive_group()
+    background.add_argument("--rho", type=float)
+    background.add_argument("--bounds", type=Path)
+    caller.add_argument("--subsample", type=int, nargs=3, metavar=("ELIGIBLE", "TARGET", "SEED"),
+                        help="Uniformly thin the deduplicated selected fragments")
     comparator = sub.add_parser("compare")
     comparator.add_argument("binary", type=Path)
     comparator.add_argument("study_peaks", type=Path)
