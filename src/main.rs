@@ -79,14 +79,20 @@ enum Command {
     Query {
         #[command(flatten)]
         files: Files,
-        #[arg(long, conflicts_with = "barcode", required_unless_present = "barcode")]
+        #[arg(long,group="selector",required_unless_present_any=["barcode","regions","barcodes"])]
         contig: Option<String>,
         #[arg(long, requires = "contig", requires = "end")]
         start: Option<u64>,
         #[arg(long, requires = "contig", requires = "start")]
         end: Option<u64>,
-        #[arg(long)]
+        #[arg(long, group = "selector")]
         barcode: Option<String>,
+        /// BED intervals in request order. Repeated and overlapping queries repeat their hits.
+        #[arg(long, group = "selector")]
+        regions: Option<PathBuf>,
+        /// One exact barcode per line, in request order.
+        #[arg(long, group = "selector")]
+        barcodes: Option<PathBuf>,
     },
     /// Sort a fragment TSV by contig, coordinates, barcode and strand.
     SortFragments(SortFiles),
@@ -993,8 +999,36 @@ fn run(command: Command) -> Result<()> {
             start,
             end,
             barcode,
+            regions,
+            barcodes,
         } => {
             let cache = Cache::open(files.input)?;
+            if let Some(path) = regions.or(barcodes.clone()) {
+                return output(&files.output, |writer| {
+                    for line in input(&path)?.lines() {
+                        let line = line?;
+                        if line.is_empty() || line.starts_with('#') && barcodes.is_none() {
+                            continue;
+                        }
+                        if barcodes.is_some() {
+                            if line.contains('\t') {
+                                return Err(invalid("expected one barcode per line"));
+                            }
+                            for f in cache.for_barcode(&line) {
+                                f.to_owned().write_tsv(&mut *writer)?;
+                            }
+                        } else {
+                            let feature = matrix::read_bed(line.as_bytes())?
+                                .pop()
+                                .ok_or_else(|| invalid("empty BED query"))?;
+                            for f in cache.query(&feature.contig, feature.start, feature.end)? {
+                                f.to_owned().write_tsv(&mut *writer)?;
+                            }
+                        }
+                    }
+                    Ok(())
+                });
+            }
             if let Some(barcode) = barcode {
                 write_fragments(
                     &files.output,
