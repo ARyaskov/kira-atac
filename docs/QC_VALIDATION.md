@@ -115,6 +115,6 @@ deduplicates sites, and computes the reported scores.
 
     python3 scripts/check_archr_tss_formula.py ArchR-1.0.3/R/CreateArrow.R
 
-The full `createArrowFiles` path requires an installed ArchR environment.
-Its installation did not complete in the reference environment due to
-temporary disk capacity.
+A separate [Arrow workflow check](VALIDATION_ARCHR_WORKFLOW.md) runs the
+installed ArchR release and independently compares its public TSS and
+gene score outputs with KIRA.
