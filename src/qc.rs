@@ -11,6 +11,7 @@ use crate::matrix::{
 };
 use crate::{Error, Result};
 
+mod calibrated;
 mod peak_split;
 mod selection;
 pub use selection::{

@@ -104,7 +104,7 @@ pub(super) fn write_lsi(directory: &Path, result: &normalization::LsiResult) -> 
     result.write_manifest(directory)
 }
 
-pub(super) fn run_workflow(options: RunFiles, resources: limits::ResourceLimits) -> Result<()> {
+pub(super) fn run_workflow(mut options: RunFiles, resources: limits::ResourceLimits) -> Result<()> {
     if options
         .min_tss_enrichment
         .is_some_and(|value| !value.is_finite() || value < 0.0)
@@ -113,6 +113,7 @@ pub(super) fn run_workflow(options: RunFiles, resources: limits::ResourceLimits)
             "minimum TSS enrichment must be finite and nonnegative",
         ));
     }
+    options.cell_filters.application_library = Some(options.library.clone());
     let metadata = CacheMetadata {
         sample: options.sample,
         library: options.library,

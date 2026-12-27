@@ -559,3 +559,81 @@ fn retention_gate_keeps_high_depth_background_separate_from_candidate_calls() {
         }
     }
 }
+
+#[test]
+fn frozen_calibration_never_refits_or_reuses_its_training_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let model = serde_json::json!({"schema_version":1,"training_library":"source","label_source":"RNA-proxy",
+        "minimum_hits":2,"minimum_frip_percent":50,"training_cells":100,"training_background":5000,
+        "training_fpr_upper":0.002,"maximum_fpr":0.005,"confidence":0.95});
+    fs::write(root.join("model"), model.to_string()).unwrap();
+    fs::write(root.join("sizes.tsv"), "chr1\t1000\n").unwrap();
+    fs::write(root.join("peaks.bed"), "chr1\t0\t10\tp\n").unwrap();
+    let mut text = String::new();
+    for (name, d, k) in [("A", 4, 2), ("B", 5, 2), ("C", 1, 1)] {
+        for j in 0..d {
+            let x = if j < k { j } else { 20 + j };
+            text.push_str(&format!("chr1\t{x}\t{}\t{name}\t1\n", x + 1));
+        }
+    }
+    fs::write(root.join("fragments.tsv"), text).unwrap();
+    fs::write(
+        root.join("counts"),
+        "barcode\tfragments\tfragments_in_peaks\nC\t1\t1\nB\t5\t2\nA\t4\t2\n",
+    )
+    .unwrap();
+    let call = |dest: &str, lib: &str, extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_kira-atac"))
+            .current_dir(root)
+            .args([
+                "call-cells",
+                "--cell-calibration",
+                "model",
+                "--library",
+                lib,
+                "--out",
+                dest,
+            ])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let args = ["--input", "counts", "--barcode-counts"];
+    assert_success(call("summary", "l", &args));
+    assert_success(call(
+        "stream",
+        "l",
+        &[
+            "--input",
+            "fragments.tsv",
+            "--sizes",
+            "sizes.tsv",
+            "--peaks",
+            "peaks.bed",
+        ],
+    ));
+    assert_success(workflow(root, &["--cell-calibration", "model"]));
+    let decisions = fs::read_to_string(root.join("summary/qc/barcode_decisions.tsv")).unwrap();
+    assert!(decisions.contains("A\ttrue\ttrue"));
+    for b in ["B", "C"] {
+        assert!(decisions.contains(&format!("{b}\tfalse\tfalse")));
+    }
+    for dest in ["out", "stream", "summary"] {
+        let qc = root.join(dest).join("qc");
+        assert_eq!(
+            fs::read_to_string(qc.join("barcode_decisions.tsv")).unwrap(),
+            decisions
+        );
+        let summary: serde_json::Value =
+            serde_json::from_slice(&fs::read(qc.join("cell_selection.json")).unwrap()).unwrap();
+        assert_eq!(summary["cell_calibration"]["model"], model);
+        assert_eq!(summary["cell_calibration"]["application_library"], "l");
+    }
+    assert!(!call("bad", "source", &args).status.success());
+    let mut bad = model;
+    bad["training_fpr_upper"] = serde_json::json!(0.01);
+    fs::write(root.join("model"), bad.to_string()).unwrap();
+    assert!(!call("bad", "other", &args).status.success());
+    assert!(!root.join("bad").exists());
+}

@@ -16,13 +16,19 @@ pub struct CallingPolicy {
     /// Known background barcodes observed in this library.
     #[arg(
         long,
-        required_unless_present = "peak_count_split",
+        required_unless_present_any = ["peak_count_split","cell_calibration"],
         conflicts_with = "peak_count_split"
     )]
     pub background_barcodes: Option<PathBuf>,
     /// Exploratory log peak-count separation without significance testing.
     #[arg(long)]
     pub peak_count_split: bool,
+    /// Frozen count and FRiP thresholds fitted on another labelled library.
+    #[arg(long, conflicts_with_all=["peak_count_split","background_barcodes"],requires="library")]
+    pub cell_calibration: Option<PathBuf>,
+    /// Identifier of the application library for a frozen calibration.
+    #[arg(long, requires = "cell_calibration")]
+    pub library: Option<String>,
     /// Minimum fragment-body FRiP for retention after calling.
     #[arg(long)]
     pub min_frip: Option<f64>,
@@ -171,6 +177,8 @@ fn call_totals(
     let filters = CellFilters {
         background_barcodes: policy.background_barcodes.clone(),
         peak_count_split: policy.peak_count_split,
+        cell_calibration: policy.cell_calibration.clone(),
+        application_library: policy.library.clone(),
         min_frip: policy.min_frip,
         cell_call_max_q: policy.cell_call_max_q,
         cell_call_depth_bins_per_octave: policy.cell_call_depth_bins_per_octave,
@@ -191,6 +199,12 @@ pub struct CellFilters {
     /// Exploratory log peak-count separation without significance testing.
     #[arg(long, conflicts_with_all=["cell_barcodes","background_barcodes"])]
     pub peak_count_split: bool,
+    /// Frozen count and FRiP thresholds fitted on another labelled library.
+    #[arg(long,conflicts_with_all=["cell_barcodes","peak_count_split","background_barcodes"])]
+    pub cell_calibration: Option<PathBuf>,
+    /// Library identity supplied by the calling workflow.
+    #[arg(skip)]
+    pub application_library: Option<String>,
     /// Known background barcodes from this library for empirical FRiP cell calling.
     #[arg(long)]
     pub background_barcodes: Option<PathBuf>,
@@ -303,15 +317,18 @@ fn validate(report: &QcReport, filters: &CellFilters, min_tss: Option<f64>) -> R
             return Err(invalid(format!("{name} must be finite and nonnegative")));
         }
     }
-    if filters.peak_count_split
-        && (filters.cell_barcodes.is_some() || filters.background_barcodes.is_some())
+    if [
+        filters.cell_calibration.is_some(),
+        filters.peak_count_split,
+        filters.cell_barcodes.is_some(),
+        filters.background_barcodes.is_some(),
+    ]
+    .into_iter()
+    .filter(|&v| v)
+    .count()
+        > 1
     {
         return Err(invalid("choose only one barcode calling policy"));
-    }
-    if filters.cell_barcodes.is_some() && filters.background_barcodes.is_some() {
-        return Err(invalid(
-            "choose either external cells or empirical cell calling",
-        ));
     }
     if filters.cell_call_max_q.is_some() && filters.background_barcodes.is_none() {
         return Err(invalid(
@@ -342,7 +359,8 @@ fn validate(report: &QcReport, filters: &CellFilters, min_tss: Option<f64>) -> R
         ));
     }
     if report.cells.iter().any(|cell| {
-        (filters.peak_count_split
+        (filters.cell_calibration.is_some()
+            || filters.peak_count_split
             || filters.min_frip.is_some()
             || filters.background_barcodes.is_some())
             && cell.fragments_in_peaks.is_none()
@@ -718,7 +736,16 @@ pub fn select(
             "warning: exploratory peak-count calls have no FDR guarantee; validate against independent cell and background labels"
         );
     }
-    let calling = split.is_some() || whitelist.is_some() || calibration.is_some();
+    let frozen = filters
+        .cell_calibration
+        .as_deref()
+        .map(|path| super::calibrated::Model::load(path, filters.application_library.as_deref()))
+        .transpose()?;
+    if frozen.is_some() {
+        eprintln!("warning: frozen cell thresholds do not guarantee target-library FDR");
+    }
+    let calling =
+        frozen.is_some() || split.is_some() || whitelist.is_some() || calibration.is_some();
     let doublet_detection = doublets.is_some() || filters.flag_doublets_above_fragments.is_some();
     let present = |list: &Option<HashSet<String>>| {
         list.as_ref().map(|entries| {
@@ -759,7 +786,13 @@ pub fn select(
             min_tss_enrichment,
         );
         let criterion = calibration.as_ref().map(|result| result.evidence[index]);
-        let called = if let Some(split) = &split {
+        let called = if let Some(model) = &frozen {
+            let positive = model.accepts(cell);
+            if !positive {
+                reasons.push("below_calibrated_threshold");
+            }
+            Some(positive)
+        } else if let Some(split) = &split {
             let positive = cell.fragments_in_peaks.is_some_and(|k| k >= split.minimum);
             if !positive {
                 reasons.push("below_peak_count_split");
@@ -849,7 +882,9 @@ pub fn select(
         );
     }
     let mut summary = writer(directory, "cell_selection.json")?;
-    let method = if split.is_some() {
+    let method = if frozen.is_some() {
+        "frozen_peak_thresholds"
+    } else if split.is_some() {
         "log_peak_count_split"
     } else if whitelist.is_some() {
         "external_barcodes"
@@ -870,6 +905,7 @@ pub fn select(
             "peak_count_split",
             serde_json::to_string(&split).map_err(|e| invalid(e.to_string()))?,
         ),
+        ("cell_calibration",serde_json::to_string(&frozen.as_ref().map(|m|serde_json::json!({"model":m,"application_library":filters.application_library}))).map_err(|e|invalid(e.to_string()))?),
         ("observed_barcodes", report.cells.len().to_string()),
         ("called_cells", json(calling.then_some(called_cells))),
         ("retained_barcodes", retained.len().to_string()),
