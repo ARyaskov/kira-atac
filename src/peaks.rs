@@ -76,6 +76,9 @@ pub struct PeakDesign {
     /// Use refined or tested intervals as the first three local BED columns.
     #[arg(long, value_enum, default_value = "refined")]
     pub peak_boundaries: PeakBoundaries,
+    /// Number of primary bins indexed per local block (default 2048).
+    #[arg(long)]
+    pub local_block_bins: Option<u64>,
     /// One complete barcode per line for a single cell population or replicate.
     #[arg(long)]
     pub barcodes: Option<PathBuf>,
@@ -96,6 +99,7 @@ pub fn analyze(
             || design.unmappable.is_some()
             || !design.background_radii.is_empty()
             || design.background_weights.is_some()
+            || design.local_block_bins.is_some()
             || design.peak_boundaries != PeakBoundaries::Refined)
     {
         return Err(invalid(
@@ -108,13 +112,13 @@ pub fn analyze(
         .as_deref()
         .map(|path| read_peak_barcodes(cache, path))
         .transpose()?;
-    let fragments = cache.fragments().filter(|fragment| {
-        barcodes
-            .as_ref()
-            .is_none_or(|keep| keep.contains(fragment.barcode))
-    });
     match design.method {
         PeakMethod::FixedBin => {
+            let fragments = cache.fragments().filter(|fragment| {
+                barcodes
+                    .as_ref()
+                    .is_none_or(|keep| keep.contains(fragment.barcode))
+            });
             for peak in call_peaks_from(fragments, sizes, options)? {
                 writeln!(
                     writer,
@@ -149,13 +153,11 @@ pub fn analyze(
                 .as_ref()
                 .map(|path| BackgroundWeights::read(buffered_input(File::open(path)?)?, sizes))
                 .transpose()?;
-            for peak in call_local_peaks_with_weights(
-                fragments,
-                sizes,
-                options,
-                &masks,
-                radii,
-                weights.as_ref(),
+            let plan = local::LocalPlan::new(sizes, options, &masks, radii, weights.as_ref())?;
+            for peak in plan.call_blocks(
+                cache,
+                barcodes.as_ref(),
+                design.local_block_bins.unwrap_or(2048),
             )? {
                 let (start, end) = match design.peak_boundaries {
                     PeakBoundaries::Refined => (peak.start, peak.end),

@@ -266,3 +266,50 @@ fn tested_boundaries_keep_the_same_summit_and_inference() {
     assert_eq!(&b[..3], ["chr1", "200", "300"]);
     assert_eq!(&a[3..], &b[3..]);
 }
+
+#[test]
+fn local_blocks_include_flanking_endpoints_without_duplicate_calls() {
+    let mut fragments = Vec::new();
+    for i in 0..25 {
+        fragments.push(fragment(format!("a{i}"), 9, 702));
+        fragments.push(fragment(format!("b{i}"), 200, 201));
+        fragments.push(fragment(format!("c{i}"), 299, 301));
+    }
+    let fixture = Fixture::new("chr1\t1000\n", fragments);
+    fixture.write("mask.bed", "chr1\t239\t299\nchr1\t699\t700\n");
+    fixture.write(
+        "weights.tsv",
+        "chr1\t0\t250\t1\t3\nchr1\t250\t430\t3\nchr1\t430\t1000\t1\n",
+    );
+    let common = [
+        "--method",
+        "local",
+        "--background-radius",
+        "100,208",
+        "--background-weights",
+        "weights.tsv",
+        "--blacklist",
+        "mask.bed",
+        "--max-q",
+        "1",
+        "--min-insertions",
+        "1",
+    ];
+    let all = fixture.result(
+        "full.bed",
+        &[&common[..], &["--local-block-bins", "100"]].concat(),
+    );
+    let one = fixture.result(
+        "blocks.bed",
+        &[&common[..], &["--local-block-bins", "1"]].concat(),
+    );
+    assert_eq!(one, all);
+    let ids: Vec<_> = one
+        .lines()
+        .map(|row| row.split('\t').nth(3).unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        ["chr1:0-100", "chr1:200-300", "chr1:300-400", "chr1:700-800"]
+    );
+}

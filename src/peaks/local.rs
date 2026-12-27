@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    ops::Range,
+};
 
 use super::{
     BackgroundWeights, CalledPeak, MAX_EXACT_INTEGER, PeakOptions, binomial_bound, genomic_order,
@@ -6,7 +9,7 @@ use super::{
 };
 use crate::{
     Error, Result,
-    cache::FragmentRef,
+    cache::{Cache, FragmentRef},
     matrix::{Feature, contig_lengths},
 };
 
@@ -157,61 +160,14 @@ pub fn call_local_peaks_with_weights<'a>(
     radii: &[u64],
     weights: Option<&BackgroundWeights>,
 ) -> Result<Vec<LocalPeak>> {
-    validate_options(options)?;
-    if radii.is_empty() || radii.contains(&0) {
-        return Err(invalid(
-            "local peak calling requires positive background radii",
-        ));
-    }
-    let lengths = contig_lengths(genome_sizes)?;
-    if let Some(weights) = weights {
-        weights.check_genome(&lengths)?;
-    }
-    lengths
-        .values()
-        .try_fold(0_u64, |sum, length| sum.checked_add(*length))
-        .filter(|bases| (1..=MAX_EXACT_INTEGER).contains(bases))
-        .ok_or_else(|| invalid("peak calling requires a genome of 1 to 2^53 bases"))?;
-
-    let mut masks = HashMap::<&str, Mask>::new();
-    for feature in excluded {
-        if lengths
-            .get(feature.contig.as_str())
-            .is_none_or(|&length| feature.start >= feature.end || feature.end > length)
-        {
-            return Err(Error::Invalid(format!(
-                "peak mask is outside the supplied genome: {}:{}-{}",
-                feature.contig, feature.start, feature.end,
-            )));
-        }
-        masks
-            .entry(&feature.contig)
-            .or_default()
-            .ranges
-            .push((feature.start, feature.end));
-    }
-    masks.values_mut().for_each(Mask::finish);
-
+    let plan = LocalPlan::new(genome_sizes, options, excluded, radii, weights)?;
     let empty_mask = Mask::default();
-    let n_bins = lengths
-        .iter()
-        .map(|(&contig, &length)| {
-            masks
-                .get(contig)
-                .unwrap_or(&empty_mask)
-                .callable_bins(length, options.bin_size)
-        })
-        .sum::<u64>();
-    if n_bins == 0 {
-        return Err(invalid("peak masks leave no callable genome bases"));
-    }
-
     let mut called = Vec::new();
     let mut cuts = BTreeMap::<u64, [u64; 2]>::new();
     let mut current = None;
     let mut fragment_count = 0_u64;
     for fragment in fragments {
-        let (contig, length) = validate_fragment(fragment, &lengths)?;
+        let (contig, length) = validate_fragment(fragment, &plan.lengths)?;
         fragment_count += 1;
         if fragment_count > MAX_EXACT_INTEGER {
             return Err(invalid("peak calling supports at most 2^53 fragment rows"));
@@ -222,8 +178,8 @@ pub fn call_local_peaks_with_weights<'a>(
             }
             analyze_contig(
                 name,
-                len,
-                Exposure::new(masks.get(name).unwrap_or(&empty_mask), weights, name),
+                (len, 0..len),
+                &Exposure::new(plan.masks.get(name).unwrap_or(&empty_mask), weights, name),
                 std::mem::take(&mut cuts),
                 options,
                 radii,
@@ -231,7 +187,7 @@ pub fn call_local_peaks_with_weights<'a>(
             );
         }
         current = Some((contig, length));
-        let mask = masks.get(contig).unwrap_or(&empty_mask);
+        let mask = plan.masks.get(contig).unwrap_or(&empty_mask);
         for (endpoint, position) in [fragment.start, fragment.end - 1].into_iter().enumerate() {
             if mask.callable_segment(position, length).is_some() {
                 cuts.entry(position).or_default()[endpoint] += 1;
@@ -241,8 +197,12 @@ pub fn call_local_peaks_with_weights<'a>(
     if let Some((contig, length)) = current {
         analyze_contig(
             contig,
-            length,
-            Exposure::new(masks.get(contig).unwrap_or(&empty_mask), weights, contig),
+            (length, 0..length),
+            &Exposure::new(
+                plan.masks.get(contig).unwrap_or(&empty_mask),
+                weights,
+                contig,
+            ),
             cuts,
             options,
             radii,
@@ -250,6 +210,156 @@ pub fn call_local_peaks_with_weights<'a>(
         );
     }
 
+    Ok(finalize_peaks(called, plan.n_bins, options.max_q_value))
+}
+
+pub(super) struct LocalPlan<'a> {
+    lengths: HashMap<&'a str, u64>,
+    masks: HashMap<&'a str, Mask>,
+    n_bins: u64,
+    options: &'a PeakOptions,
+    radii: &'a [u64],
+    weights: Option<&'a BackgroundWeights>,
+}
+
+impl<'a> LocalPlan<'a> {
+    pub(super) fn new(
+        genome_sizes: &'a [(String, u64)],
+        options: &'a PeakOptions,
+        excluded: &'a [Feature],
+        radii: &'a [u64],
+        weights: Option<&'a BackgroundWeights>,
+    ) -> Result<Self> {
+        validate_options(options)?;
+        if radii.is_empty() || radii.contains(&0) {
+            return Err(invalid(
+                "local peak calling requires positive background radii",
+            ));
+        }
+        let lengths = contig_lengths(genome_sizes)?;
+        if let Some(weights) = weights {
+            weights.check_genome(&lengths)?;
+        }
+        lengths
+            .values()
+            .try_fold(0_u64, |sum, length| sum.checked_add(*length))
+            .filter(|bases| (1..=MAX_EXACT_INTEGER).contains(bases))
+            .ok_or_else(|| invalid("peak calling requires a genome of 1 to 2^53 bases"))?;
+
+        let mut masks = HashMap::<&str, Mask>::new();
+        for feature in excluded {
+            if lengths
+                .get(feature.contig.as_str())
+                .is_none_or(|&length| feature.start >= feature.end || feature.end > length)
+            {
+                return Err(Error::Invalid(format!(
+                    "peak mask is outside the supplied genome: {}:{}-{}",
+                    feature.contig, feature.start, feature.end,
+                )));
+            }
+            masks
+                .entry(&feature.contig)
+                .or_default()
+                .ranges
+                .push((feature.start, feature.end));
+        }
+        masks.values_mut().for_each(Mask::finish);
+
+        let empty_mask = Mask::default();
+        let n_bins = lengths
+            .iter()
+            .map(|(&contig, &length)| {
+                masks
+                    .get(contig)
+                    .unwrap_or(&empty_mask)
+                    .callable_bins(length, options.bin_size)
+            })
+            .sum::<u64>();
+        if n_bins == 0 {
+            return Err(invalid("peak masks leave no callable genome bases"));
+        }
+
+        Ok(Self {
+            lengths,
+            masks,
+            n_bins,
+            options,
+            radii,
+            weights,
+        })
+    }
+
+    pub(super) fn call_blocks(
+        &self,
+        cache: &Cache,
+        selected: Option<&HashSet<String>>,
+        block_bins: u64,
+    ) -> Result<Vec<LocalPeak>> {
+        if block_bins == 0 {
+            return Err(invalid("local block size must be positive"));
+        }
+        let width = self.options.bin_size.saturating_mul(block_bins);
+        let radius = *self.radii.iter().max().expect("validated positive radii");
+        let keep = |f: &FragmentRef<'_>| selected.is_none_or(|ids| ids.contains(f.barcode));
+        let empty_mask = Mask::default();
+        let mut occupied = BTreeMap::<&str, BTreeSet<u64>>::new();
+        let mut fragment_count = 0_u64;
+        for fragment in cache.fragments().filter(keep) {
+            let (contig, length) = validate_fragment(fragment, &self.lengths)?;
+            fragment_count += 1;
+            if fragment_count > MAX_EXACT_INTEGER {
+                return Err(invalid("peak calling supports at most 2^53 fragment rows"));
+            }
+            let mask = self.masks.get(contig).unwrap_or(&empty_mask);
+            for position in [fragment.start, fragment.end - 1] {
+                if mask.callable_segment(position, length).is_some() {
+                    occupied.entry(contig).or_default().insert(position / width);
+                }
+            }
+        }
+
+        let mut called = Vec::new();
+        for (contig, blocks) in occupied {
+            let length = self.lengths[contig];
+            let mask = self.masks.get(contig).unwrap_or(&empty_mask);
+            let exposure = Exposure::new(mask, self.weights, contig);
+            for block in blocks {
+                let start = block * width;
+                let central = start..start.saturating_add(width).min(length);
+                let halo = central.start.saturating_sub(radius)
+                    ..central.end.saturating_add(radius).min(length);
+                let mut cuts = BTreeMap::<u64, [u64; 2]>::new();
+                for fragment in cache.query(contig, halo.start, halo.end)?.filter(keep) {
+                    for (endpoint, position) in
+                        [fragment.start, fragment.end - 1].into_iter().enumerate()
+                    {
+                        if halo.contains(&position)
+                            && mask.callable_segment(position, length).is_some()
+                        {
+                            cuts.entry(position).or_default()[endpoint] += 1;
+                        }
+                    }
+                }
+                analyze_contig(
+                    contig,
+                    (length, central),
+                    &exposure,
+                    cuts,
+                    self.options,
+                    self.radii,
+                    &mut called,
+                );
+            }
+        }
+        Ok(finalize_peaks(
+            called,
+            self.n_bins,
+            self.options.max_q_value,
+        ))
+    }
+}
+
+fn finalize_peaks(mut called: Vec<LocalPeak>, n_bins: u64, max_q_value: f64) -> Vec<LocalPeak> {
     called.sort_unstable_by(|left, right| {
         left.test
             .p_value
@@ -262,23 +372,24 @@ pub fn call_local_peaks_with_weights<'a>(
         best = best.min(peak.test.p_value * (penalty / (index + 1) as f64));
         peak.test.q_value = best;
     }
-    called.retain(|peak| peak.test.q_value <= options.max_q_value);
+    called.retain(|peak| peak.test.q_value <= max_q_value);
     called.sort_unstable_by(|left, right| genomic_order(&left.test, &right.test));
-    Ok(called)
+    called
 }
 
 fn analyze_contig(
     contig: &str,
-    length: u64,
-    exposure: Exposure<'_>,
+    (length, central): (u64, Range<u64>),
+    exposure: &Exposure<'_>,
     cuts: BTreeMap<u64, [u64; 2]>,
     options: &PeakOptions,
     radii: &[u64],
     called: &mut Vec<LocalPeak>,
 ) {
     let index = CutIndex::new(cuts);
-    let mut first = 0;
-    while first < index.positions.len() {
+    let mut first = index.lower_bound(central.start);
+    let last = index.lower_bound(central.end);
+    while first < last {
         let start = index.positions[first] / options.bin_size * options.bin_size;
         let end = start.saturating_add(options.bin_size).min(length);
         let stop = index.lower_bound(end);
