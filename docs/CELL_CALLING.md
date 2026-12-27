@@ -74,3 +74,27 @@ method, thresholds and distinct totals for observed barcodes, called cells
 among observed barcodes, and retained barcodes. Without a calling method the
 called count is null. Use the matrix's emitted barcode axis to identify the
 retained cohort.
+
+## Producer comparison on a public PBMC prefix
+
+`scripts/check_cell_calling.py BINARY PREFIX FILTERED_MEX_ARCHIVE PEAK_BED`
+uses the bounded [public 10x PBMC fixture](PEAK_VALIDATION.md). Half of
+the observed barcodes absent from the producer callset are assigned to
+calibration with a fixed random seed. The other 22,611 are held out
+alongside 484 producer-called barcodes. The independent verifier computes
+ranks as exact rational FRiP scores and repeats the BY calculation,
+including untestable candidates, for the three depth policies.
+
+| Depth matching | Producer calls testable | Held-out nonproducer barcodes testable | Total calls at q <= 0.05 |
+| --- | ---: | ---: | ---: |
+| One bin per doubling | 391 of 484 | 22,610 of 22,611 | 0 |
+| Four bins per doubling | 244 of 484 | 22,607 of 22,611 | 0 |
+| Exact depth | 9 of 484 | 22,551 of 22,611 | 0 |
+
+All three policies matched the independent arithmetic. The minimum
+attainable q-value across all candidates was approximately 0.000942.
+That global floor does not guarantee usable coverage or power at any
+specific cell depth. This single-library comparison uses producer peaks
+and callset labels, so it measures neither biological sensitivity nor
+specificity. For this fixture a matching external callset is appropriate
+when retaining producer-called cells is the goal.
