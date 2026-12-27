@@ -251,6 +251,7 @@ struct LimitedBody<'a> {
 }
 impl Write for LimitedBody<'_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        crate::resources::charge(bytes.len() as u64)?;
         if bytes.len() as u64 > self.remaining {
             return Err(std::io::Error::other(
                 "matrix spool exceeds --max-spool-bytes",

@@ -316,6 +316,7 @@ pub fn write_scores_with_reader(
     let mut entries = 0usize;
     let names = cache.barcode_names();
     let mut hits = BTreeMap::<usize, f64>::new();
+    let mut line = Vec::new();
     let mut scores = BTreeMap::<usize, f64>::new();
     for cell in 0..names.len() {
         scores.clear();
@@ -347,7 +348,10 @@ pub fn write_scores_with_reader(
         }
         for (&gene, &value) in &scores {
             if value > 0.0 {
-                writeln!(scratch, "{} {} {value}", gene + 1, cell + 1)?;
+                line.clear();
+                writeln!(line, "{} {} {value}", gene + 1, cell + 1)?;
+                crate::resources::charge(line.len() as u64)?;
+                scratch.write_all(&line)?;
                 entries = entries
                     .checked_add(1)
                     .ok_or_else(|| invalid("too many gene activity entries"))?;

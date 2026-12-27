@@ -228,3 +228,48 @@ fn command_line_import_and_run_share_the_bounded_writer() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn cumulative_scratch_quota_spans_cache_rows_postings_and_snapshots() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("a.tsv"), "chr1\t1\t10\tA\t1\n").unwrap();
+    let invoke = |budget: u64, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_kira-atac"))
+            .current_dir(root)
+            .args(["--max-temp-bytes", &budget.to_string()])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let import = [
+        "import-fragments",
+        "--input",
+        "a.tsv",
+        "--output",
+        "a.katac",
+        "--sorted",
+        "--sample",
+        "s",
+        "--library",
+        "l",
+        "--reference",
+        "r",
+    ];
+    for n in [0, 47, 48, 55] {
+        let result = invoke(n, &import);
+        assert!(!result.status.success());
+        assert!(!root.join("a.katac").exists());
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    }
+    let result = invoke(56, &import);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let len = fs::metadata(root.join("a.katac")).unwrap().len();
+    let read = ["validate", "--cache", "--input", "a.katac"];
+    assert!(!invoke(len - 1, &read).status.success());
+    assert!(invoke(len, &read).status.success());
+}

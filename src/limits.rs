@@ -3,6 +3,9 @@ use super::*;
 
 #[derive(Args, Clone, Copy)]
 pub(super) struct ResourceLimits {
+    /// Cap cumulative scratch bytes across sort, cache, matrix and score stages.
+    #[arg(long, global = true)]
+    max_temp_bytes: Option<u64>,
     /// Cap each ordered Matrix Market scratch body, in bytes.
     #[arg(long, global = true)]
     max_spool_bytes: Option<u64>,
@@ -35,12 +38,14 @@ impl ResourceLimits {
         value.min(self.memory_budget.unwrap_or(usize::MAX))
     }
     pub(super) fn apply(self, cmd: &mut Command) -> Result<()> {
-        if self.max_workers == Some(0)
+        if self.max_temp_bytes == Some(0)
+            || self.max_workers == Some(0)
             || self.memory_budget == Some(0)
             || self.max_spool_bytes == Some(0)
         {
             return Err(invalid("resource limits must be positive"));
         }
+        kira_atac::resources::configure_scratch(self.max_temp_bytes);
         let workers = self.max_workers.unwrap_or(usize::MAX);
         match cmd {
             Command::Run(o) => {

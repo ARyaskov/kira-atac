@@ -152,6 +152,7 @@ fn atac(dir: &Path, limits: ReadLimits) -> Result<AccessibilityMatrix> {
         let f = matrix::read_bed(line.as_bytes())?
             .pop()
             .ok_or_else(|| invalid("invalid peak interval"))?;
+        crate::resources::charge(2 * f.id.len() as u64 + 8)?;
         writeln!(labels, "{0}\t{0}\tPeaks", f.id)?;
         features.push(f);
     }
@@ -163,6 +164,7 @@ fn atac(dir: &Path, limits: ReadLimits) -> Result<AccessibilityMatrix> {
             return Err(invalid("missing ATAC matrix or barcodes"));
         }
         if fs::hard_link(&src, &dst).is_err() {
+            crate::resources::charge(fs::metadata(&src)?.len())?;
             fs::copy(src, dst)?;
         }
     }

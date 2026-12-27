@@ -128,6 +128,7 @@ fn spool(
             strand: strand_code(fragment.strand),
             reserved: [0; 7],
         };
+        crate::resources::charge(ROW_SIZE as u64)?;
         writer.write_all(&row.encode())?;
         if validate_order || collapsed {
             last_fragment = Some(fragment);
@@ -224,6 +225,7 @@ pub(super) fn write(
     let contigs = index.contigs.encode()?;
     let barcodes = index.barcodes.encode()?;
     let posting_bytes = checked_size(index.rows, 8)?;
+    crate::resources::charge(posting_bytes as u64)?;
     let lengths = [
         metadata_bytes.len(),
         contigs.bytes.len(),

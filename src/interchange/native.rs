@@ -288,6 +288,7 @@ fn write_file(
     if opts.to == Format::H5ad {
         fs::hard_link(dest, &opts.out)?;
     } else {
+        crate::resources::charge(fs::metadata(&dest)?.len())?;
         anndata::transcode(&dest, H5ad, &opts.out, Zarr)?;
     }
     Ok(())
@@ -395,6 +396,7 @@ fn import(opts: &Interchange, tmp: &Path) -> Native<AccessibilityMatrix> {
         }
         let path = tmp.join("input.h5ad");
         anndata::transcode(&opts.input, Zarr, &path, H5ad)?;
+        crate::resources::charge(fs::metadata(&path)?.len())?;
         path
     } else {
         opts.input.clone()

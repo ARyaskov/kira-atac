@@ -33,6 +33,8 @@ pub mod pseudobulk;
 pub mod qc;
 pub mod reference;
 mod resampling;
+#[doc(hidden)]
+pub mod resources;
 pub mod tenx;
 
 pub use hardware::{Backend, Hardware};

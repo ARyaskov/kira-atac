@@ -147,6 +147,7 @@ fn spill(chunk: &mut [Fragment], directory: &Path, run: usize) -> Result<usize> 
 // Scratch records reuse the fragment field types and preserve them losslessly
 // between merge passes. This encoding is internal to one sort invocation.
 fn write_binary(mut writer: impl Write, fragment: &Fragment) -> Result<()> {
+    crate::resources::charge(41 + fragment.contig.len() as u64 + fragment.barcode.len() as u64)?;
     for value in [
         fragment.contig.len() as u64,
         fragment.barcode.len() as u64,

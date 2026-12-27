@@ -172,3 +172,14 @@ deduplication. Resolve that upstream when interpreting rows as molecules.
 The output is a reduced `qc/cells.tsv` with barcode, fragments and
 fragments_in_peaks, plus the standard decisions and filtering reports.
 For the other QC metrics, peak matrix and indexed queries use `run`.
+
+## Cumulative scratch allowance
+
+`--max-temp-bytes N` charges logical bytes across native sort runs and
+merge passes, cache row and posting spools, cache snapshots, matrix bodies,
+gene score spools, temporary 10x feature tables and fallback copies.
+Releasing a file does not refund the allowance. The existing
+`--max-spool-bytes` also applies to each matrix body. Zarr conversion
+charges its intermediate H5AD after creation, before publishing results.
+Staged output files, filesystem overhead and subprocess scratch are
+outside this counter. Use a quota on the scratch volume for a hard bound.

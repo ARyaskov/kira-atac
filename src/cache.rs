@@ -107,6 +107,7 @@ impl Cache {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let source = File::open(path)?;
         let size = checked_file_size(&source)?;
+        crate::resources::charge(size)?;
         let mut snapshot = tempfile::tempfile()?;
         if io::copy(&mut source.take(size), &mut snapshot)? != size {
             return Err(invalid("source was truncated during cache snapshot"));
