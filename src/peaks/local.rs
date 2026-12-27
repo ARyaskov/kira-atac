@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    io::BufRead,
     ops::Range,
 };
 
@@ -179,28 +180,135 @@ pub(super) enum InputRow<'a> {
 pub(super) struct LocalTest<'a> {
     radii: &'a [u64],
     rho: f64,
+    bounds: Option<&'a [[f64; 2]]>,
+    calibration_error: f64,
 }
 
 impl<'a> LocalTest<'a> {
     pub(super) fn new(radii: &'a [u64], rho: f64) -> Result<Self> {
-        if radii.is_empty() || radii.contains(&0) {
-            return Err(invalid(
-                "local peak calling requires positive background radii",
-            ));
-        }
+        validate_radii(radii)?;
         if !(0.0..1.0).contains(&rho) {
             return Err(invalid("background rho must be finite and in [0, 1)"));
         }
-        Ok(Self { radii, rho })
+        Ok(Self {
+            radii,
+            rho,
+            bounds: None,
+            calibration_error: 0.0,
+        })
     }
 
-    fn probability(self, trials: u64, observed: u64, p: f64) -> f64 {
+    pub(super) fn calibrated(
+        radii: &'a [u64],
+        bounds: &'a BackgroundBounds,
+        max_q: f64,
+    ) -> Result<Self> {
+        validate_radii(radii)?;
+        if !(0.0 <= bounds.error && bounds.error < max_q) {
+            return Err(invalid(
+                "background calibration error must be in [0, max q)",
+            ));
+        }
+        Ok(Self {
+            radii,
+            rho: 0.0,
+            bounds: Some(&bounds.by_radius),
+            calibration_error: bounds.error,
+        })
+    }
+
+    fn probability(self, scale: usize, endpoint: usize, trials: u64, observed: u64, p: f64) -> f64 {
         let binomial = binomial_bound(trials, observed, p);
+        if let Some(bounds) = self.bounds {
+            let rho_upper = bounds[scale][endpoint];
+            if binomial == 1.0 || rho_upper == 0.0 {
+                return binomial;
+            }
+            return binomial.max(factorial_bound(trials, observed, p, rho_upper));
+        }
         if self.rho == 0.0 || binomial == 1.0 {
             return binomial;
         }
         binomial.max(beta_binomial_tail(trials, observed, p, self.rho))
     }
+}
+
+fn validate_radii(radii: &[u64]) -> Result<()> {
+    if radii.is_empty() || radii.contains(&0) {
+        return Err(invalid(
+            "local peak calling requires positive background radii",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) struct BackgroundBounds {
+    error: f64,
+    by_radius: Vec<[f64; 2]>,
+}
+
+pub(super) fn read_background_bounds(
+    reader: impl BufRead,
+    radii: &[u64],
+    bin_size: u64,
+) -> Result<BackgroundBounds> {
+    validate_radii(radii)?;
+    let mut lines = reader.lines();
+    let error = lines
+        .next()
+        .transpose()?
+        .and_then(|line| {
+            line.strip_prefix("calibration_error\t")?
+                .parse::<f64>()
+                .ok()
+        })
+        .filter(|error| (0.0..1.0).contains(error))
+        .ok_or_else(|| invalid("missing or invalid background calibration error"))?;
+    let bins = lines
+        .next()
+        .transpose()?
+        .and_then(|line| line.strip_prefix("bin_size\t")?.parse::<u64>().ok());
+    if bins != Some(bin_size) {
+        return Err(invalid(
+            "background rho bounds must match the tested bin size",
+        ));
+    }
+    if lines.next().transpose()?.as_deref() != Some("radius\tleft_rho_upper\tright_rho_upper") {
+        return Err(invalid("invalid background rho bounds header"));
+    }
+    let mut bounds = HashMap::new();
+    for line in lines {
+        let line = line?;
+        let mut fields = line.split('\t');
+        let row_error = || invalid("invalid background rho bounds row");
+        let radius = fields
+            .next()
+            .and_then(|x| x.parse::<u64>().ok())
+            .ok_or_else(row_error)?;
+        let mut read_bound = || {
+            fields
+                .next()
+                .and_then(|x| x.parse::<f64>().ok())
+                .filter(|x| (0.0..=1.0).contains(x))
+                .ok_or_else(row_error)
+        };
+        let values = [read_bound()?, read_bound()?];
+        if fields.next().is_some() || bounds.insert(radius, values).is_some() {
+            return Err(row_error());
+        }
+    }
+    let radii_error = || invalid("background rho bounds must match the tested radii exactly");
+    let ordered = radii
+        .iter()
+        .map(|radius| bounds.remove(radius).ok_or_else(radii_error))
+        .collect::<Result<Vec<_>>>()?;
+    if !bounds.is_empty() {
+        return Err(radii_error());
+    }
+    Ok(BackgroundBounds {
+        error,
+        by_radius: ordered,
+    })
 }
 
 pub(super) struct LocalPlan<'a> {
@@ -292,7 +400,12 @@ impl<'a> LocalPlan<'a> {
             );
         }
 
-        Ok(finalize_peaks(called, plan.n_bins, options.max_q_value))
+        Ok(finalize_peaks(
+            called,
+            plan.n_bins,
+            options.max_q_value,
+            test.calibration_error,
+        ))
     }
 
     pub(super) fn new(
@@ -428,11 +541,17 @@ impl<'a> LocalPlan<'a> {
             called,
             self.n_bins,
             self.options.max_q_value,
+            self.test.calibration_error,
         ))
     }
 }
 
-fn finalize_peaks(mut called: Vec<LocalPeak>, n_bins: u64, max_q_value: f64) -> Vec<LocalPeak> {
+fn finalize_peaks(
+    mut called: Vec<LocalPeak>,
+    n_bins: u64,
+    max_q_value: f64,
+    calibration_error: f64,
+) -> Vec<LocalPeak> {
     called.sort_unstable_by(|left, right| {
         left.test
             .p_value
@@ -443,7 +562,10 @@ fn finalize_peaks(mut called: Vec<LocalPeak>, n_bins: u64, max_q_value: f64) -> 
     let mut best = 1.0_f64;
     for (index, peak) in called.iter_mut().enumerate().rev() {
         best = best.min(peak.test.p_value * (penalty / (index + 1) as f64));
-        peak.test.q_value = best;
+        // With independent calibration, the conditional BY guarantee applies
+        // when every bound covers. The false discovery proportion is at most
+        // one on the remaining event.
+        peak.test.q_value = calibration_error + (1.0 - calibration_error) * best;
     }
     called.retain(|peak| peak.test.q_value <= max_q_value);
     called.sort_unstable_by(|left, right| genomic_order(&left.test, &right.test));
@@ -476,7 +598,7 @@ fn analyze_contig(
         let bin_mass = exposure.mass(start, end);
         let mut per_endpoint = [0.0_f64; 2];
         let mut testable = true;
-        for &radius in test.radii {
+        for (scale, &radius) in test.radii.iter().enumerate() {
             let left = start.saturating_sub(radius);
             let right = end.saturating_add(radius).min(length);
             let local_mass = exposure.mass(left, right);
@@ -490,6 +612,8 @@ fn analyze_contig(
             let totals = index.counts(index.lower_bound(left), index.lower_bound(right));
             for endpoint in 0..2 {
                 per_endpoint[endpoint] = per_endpoint[endpoint].max(test.probability(
+                    scale,
+                    endpoint,
                     totals[endpoint],
                     counts[endpoint],
                     bin_mass[endpoint] as f64 / local_mass[endpoint] as f64,
@@ -575,7 +699,11 @@ fn factorial_bound(trials: u64, observed: u64, p: f64, rho: f64) -> f64 {
     let scale = 1.0 - rho;
     let mut bound = 1.0;
     for i in 0..observed.min(4096) {
-        let rate = (p * scale + i as f64 * rho) / (scale + i as f64 * rho);
+        let rate = if i == 0 {
+            p
+        } else {
+            (p * scale + i as f64 * rho) / (scale + i as f64 * rho)
+        };
         let ratio = (trials - i) as f64 / (observed - i) as f64 * rate;
         if ratio >= 1.0 {
             break;
@@ -610,6 +738,7 @@ mod tests {
             beta_binomial_tail(MAX_BETA_BINOMIAL_TRIALS + 1, 100, 0.1, 0.05),
             1.0
         );
+        assert!((factorial_bound(30, 30, 0.2, 1.0) - 0.2).abs() < 1e-14);
         let deep = beta_binomial_tail(90_000, 60_000, 0.2, 0.05);
         assert!(deep > 0.0 && deep < 0.001);
         for n in 1..65 {

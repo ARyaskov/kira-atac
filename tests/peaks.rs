@@ -463,3 +463,107 @@ fn calibrated_background_tail_is_shared_by_cache_and_stream_callers() {
         assert!(!fixture.path("invalid.bed").exists());
     }
 }
+
+#[test]
+fn background_bounds_reserve_error_and_check_radius_coverage() {
+    let fragments = (0..60)
+        .map(|i| {
+            let start = if i < 55 { 410 } else { 250 };
+            fragment(format!("cell{i:02}"), start, start + 2)
+        })
+        .collect::<Vec<_>>();
+    let text = fragments
+        .iter()
+        .map(|row| {
+            format!(
+                "chr1\t{}\t{}\t{}\t{}\n",
+                row.start, row.end, row.barcode, row.support
+            )
+        })
+        .collect::<String>();
+    let fixture = Fixture::new("chr1\t1000\n", fragments);
+    fixture.write("adjusted.tsv", &text);
+    let bounds = "bin_size\t100\nradius\tleft_rho_upper\tright_rho_upper\n300\t0.02\t0.08\n200\t0.02\t0.08\n";
+    fixture.write("bounds.tsv", &format!("calibration_error\t0\n{bounds}"));
+    let base = [
+        "--method",
+        "local",
+        "--background-radius",
+        "200,300",
+        "--max-q",
+        "0.05",
+        "--peak-boundaries",
+        "tested",
+        "--background-rho-bounds",
+        "bounds.tsv",
+    ];
+    let conditional = fixture.result("conditional.bed", &base);
+    fixture.write("bounds.tsv", &format!("calibration_error\t0.02\n{bounds}"));
+    let unconditional = fixture.result("unconditional.bed", &base);
+    let peak = |bed: &str| {
+        let cols = bed
+            .lines()
+            .find(|line| line.starts_with("chr1\t400\t500\t"))
+            .unwrap()
+            .split('\t')
+            .collect::<Vec<_>>();
+        (
+            cols[5].parse::<f64>().unwrap(),
+            cols[6].parse::<f64>().unwrap(),
+        )
+    };
+    let (p, q) = peak(&conditional);
+    let (adjusted_p, adjusted_q) = peak(&unconditional);
+    assert_eq!(p, adjusted_p);
+    assert!((adjusted_q - (0.02 + 0.98 * q)).abs() < 1e-14);
+    let output = Command::new(env!("CARGO_BIN_EXE_kira-atac"))
+        .current_dir(fixture.dir.path())
+        .args([
+            "call-peaks",
+            "--input",
+            "adjusted.tsv",
+            "--adjusted-fragments",
+            "--sizes",
+            "genome.sizes",
+            "--bin-size",
+            "100",
+            "--out",
+            "bounded-stream.bed",
+        ])
+        .args(base)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.path("bounded-stream.bed")).unwrap(),
+        unconditional
+    );
+
+    for invalid in ["NaN", "0.05", "1"] {
+        fixture.write(
+            "bounds.tsv",
+            &format!("calibration_error\t{invalid}\n{bounds}"),
+        );
+        let output = fixture.peaks("invalid.bed", &base);
+        assert!(!output.status.success());
+        assert!(!fixture.path("invalid.bed").exists());
+    }
+    for rows in [
+        "200\t0.02\t0.08\n",
+        "200\t0.02\t0.08\n200\t0.02\t0.08\n",
+        "200\t0.02\t0.08\n300\tNaN\t0.08\n",
+        "200\t0.02\t0.08\n300\t0.02\t0.08\n400\t0.02\t0.08\n",
+    ] {
+        fixture.write(
+            "bounds.tsv",
+            &format!("calibration_error\t0.02\nbin_size\t100\nradius\tleft_rho_upper\tright_rho_upper\n{rows}"),
+        );
+        let output = fixture.peaks("invalid.bed", &base);
+        assert!(!output.status.success());
+        assert!(!fixture.path("invalid.bed").exists());
+    }
+}

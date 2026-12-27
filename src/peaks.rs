@@ -76,6 +76,9 @@ pub struct PeakDesign {
     /// Conditional beta-binomial correlation from independent controls (zero uses the binomial bound).
     #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
     pub background_rho: f64,
+    /// TSV with simultaneous upper bounds on correlation for each radius and endpoint.
+    #[arg(long, conflicts_with = "background_rho")]
+    pub background_rho_bounds: Option<PathBuf>,
     /// Use refined or tested intervals as the first three local BED columns.
     #[arg(long, value_enum, default_value = "refined")]
     pub peak_boundaries: PeakBoundaries,
@@ -103,6 +106,7 @@ pub fn analyze(
             || !design.background_radii.is_empty()
             || design.background_weights.is_some()
             || design.background_rho != 0.0
+            || design.background_rho_bounds.is_some()
             || design.local_block_bins.is_some()
             || design.peak_boundaries != PeakBoundaries::Refined)
     {
@@ -204,7 +208,24 @@ fn local_analysis(
         .as_ref()
         .map(|path| BackgroundWeights::read(buffered_input(File::open(path)?)?, sizes))
         .transpose()?;
-    let test = local::LocalTest::new(radii, design.background_rho)?;
+    let bounds = design
+        .background_rho_bounds
+        .as_ref()
+        .map(|path| {
+            local::read_background_bounds(
+                buffered_input(File::open(path)?)?,
+                radii,
+                options.bin_size,
+            )
+        })
+        .transpose()?;
+    let test = match &bounds {
+        None => local::LocalTest::new(radii, design.background_rho)?,
+        Some(bounds) if design.background_rho == 0.0 => {
+            local::LocalTest::calibrated(radii, bounds, options.max_q_value)?
+        }
+        Some(_) => return Err(invalid("choose either background bounds or a fixed rho")),
+    };
     let plan = local::LocalPlan::new(sizes, options, &masks, test, weights.as_ref())?;
     for peak in call(&plan)? {
         let (start, end) = match design.peak_boundaries {

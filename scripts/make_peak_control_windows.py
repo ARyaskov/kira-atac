@@ -6,9 +6,11 @@ from bisect import bisect_right
 from collections import Counter
 import gzip
 from pathlib import Path
+import sys
 
 from calibrate_peak_background import HEADER
 from check_atac_chemistries import labels
+from check_geo_donor_peaks import SAMPLES, cells
 from check_peak_replicates import bed, union
 
 
@@ -18,28 +20,41 @@ def collect(args):
              if c in contigs}
     if sizes.keys() != contigs:
         raise ValueError("expected sizes for all 22 autosomes")
-    producer = labels(args.singlecell)
+    producer = (cells(args.singlecell, args.geo_donor) if args.geo_donor
+                else labels(args.singlecell))
     if not producer:
         raise ValueError("empty producer callset")
     mask = {c: ([l for l, _ in intervals], [r for _, r in intervals])
             for c, intervals in union(bed(args.peaks)).items()}
-    total, central = Counter(), Counter()
-    width = args.bin_size + 2 * args.radius
-    with gzip.open(args.fragments, "rt") as stream:
+    endpoint_names = ("left", "right") if args.endpoint == "both" else (args.endpoint,)
+    strata = {(radius, endpoint): (Counter(), Counter())
+              for radius in args.radius for endpoint in endpoint_names}
+    path = sys.stdin.buffer if args.fragments == Path("-") else args.fragments
+    with gzip.open(path, "rt") as stream:
         for line in stream:
             if line.startswith("#"):
                 continue
-            chrom, start, end, barcode, *_ = line.split("\t")
+            chrom, start, end, barcode, *_ = line.rstrip("\r\n").split("\t")
             if chrom not in contigs or barcode in producer:
                 continue
-            position = int(start) if args.endpoint == "left" else int(end) - 1
-            if not 0 <= position < sizes[chrom]:
-                raise ValueError(f"endpoint outside {chrom}")
-            block, offset = divmod(position, width)
-            total[chrom, block] += 1
-            central[chrom, block] += args.radius <= offset < args.radius + args.bin_size
+            positions = {"left": int(start), "right": int(end) - 1}
+            if not 0 <= positions["left"] <= positions["right"] < sizes[chrom]:
+                raise ValueError(f"invalid fragment on {chrom}")
+            for (radius, endpoint), (total, central) in strata.items():
+                width = args.bin_size + 2 * radius
+                block, offset = divmod(positions[endpoint], width)
+                key = chrom, block
+                total[key] += 1
+                if radius <= offset < radius + args.bin_size:
+                    central[key] += 1
+    return {key: stratify(args.bin_size, key[0], counts, sizes, mask)
+            for key, counts in strata.items()}
 
-    probability = args.bin_size / width
+
+def stratify(bin_size, radius, counts, sizes, mask):
+    total, central = counts
+    width = bin_size + 2 * radius
+    probability = bin_size / width
     rows = {"odd": [], "even": []}
     for (chrom, block), n in sorted(total.items()):
         start, end = block * width, (block + 1) * width
@@ -59,23 +74,34 @@ def main():
     for name in ("fragments", "peaks", "singlecell", "sizes", "training", "holdout"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--bin-size", type=int, default=500)
-    parser.add_argument("--radius", type=int, default=5000)
-    parser.add_argument("--endpoint", choices=["left", "right"], default="left")
+    parser.add_argument("--radius", type=int, action="append")
+    parser.add_argument("--endpoint", choices=["left", "right", "both"], default="left")
+    parser.add_argument("--geo-donor", choices=SAMPLES,
+                        help="Interpret the label file as GSE178428 study metadata")
     args = parser.parse_args()
-    if args.bin_size < 1 or args.radius < 1 or args.radius % args.bin_size:
-        parser.error("radius must be a positive multiple of bin size")
+    args.radius = args.radius or [5000]
+    if args.bin_size < 1 or len(set(args.radius)) != len(args.radius) or any(
+        radius < 1 or radius % args.bin_size for radius in args.radius
+    ):
+        parser.error("radii must be distinct positive multiples of bin size")
     if args.training.resolve() == args.holdout.resolve() or any(
         p.exists() for p in [args.training, args.holdout]
     ):
-        parser.error("training and holdout must name distinct new files")
-    rows = collect(args)
-    if any(not partition for partition in rows.values()):
-        raise ValueError("null panels require windows on odd and even autosomes")
-    for name, data in ((args.training, rows["odd"]), (args.holdout, rows["even"])):
-        with name.open("x") as handle:
-            print(*HEADER, sep="\t", file=handle)
-            for row in data:
-                print(*row, sep="\t", file=handle)
+        parser.error("training and holdout must name distinct new paths")
+    strata = collect(args)
+    if any(not values for rows in strata.values() for values in rows.values()):
+        raise ValueError("every stratum needs windows on odd and even autosomes")
+    multiple = len(strata) != 1
+    if multiple:
+        args.training.mkdir()
+        args.holdout.mkdir()
+    for (radius, endpoint), rows in strata.items():
+        for location, partition in ((args.training, "odd"), (args.holdout, "even")):
+            path = location / f"{radius}-{endpoint}.tsv" if multiple else location
+            with path.open("x") as handle:
+                print(*HEADER, sep="\t", file=handle)
+                for row in rows[partition]:
+                    print(*row, sep="\t", file=handle)
 
 
 if __name__ == "__main__":
