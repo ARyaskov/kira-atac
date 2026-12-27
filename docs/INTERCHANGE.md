@@ -118,3 +118,22 @@ python scripts/check_scg_interop.py target/debug/kira-atac /path/to/kira-scg
 The consumer must be built with HDF5 support. This check compares every
 named integer value in a nonsquare matrix, including adjacent values
 around the binary64 precision limit and an empty barcode column.
+
+## Native sparse AnnData
+
+Build with `cargo build --features native-anndata` and pass `--native` on
+each H5AD or Zarr conversion. This path uses the published kira-matrix
+sparse codecs and HDF5 metadata APIs without starting Python. Canonical
+CSR or CSC integer counts are required. The default bridge remains
+available for other supported encodings. ATAC feature columns become
+AnnData variables and barcodes become observations. A mixed assay keeps
+only Peaks, including cells with zero peak counts.
+
+Zarr conversion uses an intermediate H5AD file. The selected sparse slot
+is checked before transcoding. Axis and entry limits do not bound the
+size of other layers, strings or annotations. Reserve scratch space for
+the complete store. X and its corresponding layer are separate datasets
+to avoid aliases across storage formats.
+
+Run `python3 scripts/check_interchange.py target/debug/kira-atac --native`
+in an AnnData environment for independent readback.

@@ -101,6 +101,24 @@ def verify_layers(root, convert, run):
     print("10x HDF5 verified named CSC round trip and RNA-only barcode preservation")
 
 
+def verify_mixed_axes(root, convert):
+    import pandas as pd
+    from scipy.sparse import csr_matrix
+
+    matrix = csr_matrix(np.array([[7, 0], [11, 3]], dtype=np.int32))
+    var = pd.DataFrame({"feature_type": ["Gene Expression", "Peaks"],
+                        "contig": pd.Categorical([None, "chr1"]),
+                        "start": [-1, 10], "end": [-1, 15]}, index=["gene", "peak"])
+    data = ad.AnnData(X=matrix, obs=pd.DataFrame(index=["rna-only", "mixed"]), var=var)
+    data.layers["counts"] = matrix.copy()
+    data.write_h5ad(root / "mixed.h5ad")
+    convert("h5ad", "kira-mex", "mixed.h5ad", "mixed-counts")
+    np.testing.assert_array_equal(
+        mmread(root / "mixed-counts/matrix.mtx.gz", spmatrix=False).toarray(), [[0, 3]]
+    )
+    print("Mixed AnnData retained RNA-only cells and ignored missing RNA coordinates")
+
+
 def verify_large_counts(root, convert):
     counts = np.array([[0, 1 << 53, (1 << 53) + 1], [0, 7, 0]], dtype=np.uint64)
     root.joinpath("large.mtx").write_text(
@@ -158,6 +176,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--pbmc-archive", type=Path)
+    parser.add_argument("--native", action="store_true")
     args = parser.parse_args()
     executable = args.binary.resolve(strict=True)
     with TemporaryDirectory(prefix="kira-atac-interchange-") as directory:
@@ -168,10 +187,14 @@ def main():
             assert (result.returncode == 0) == ok, (args, result.stderr.decode())
 
         def convert(source, target, input_, output, *options, ok=True):
+            backend = (["--native", "--python", "no-python-available"]
+                       if args.native and {source, target} & {"h5ad", "zarr"}
+                       else ["--python", sys.executable])
             run("interchange", "--from", source, "--to", target, "--input", input_, "--out", output,
-                "--python", sys.executable, *options, ok=ok)
+                *backend, *options, ok=ok)
 
         verify_layers(root, convert, run)
+        verify_mixed_axes(root, convert)
         verify_large_counts(root, convert)
         if args.pbmc_archive:
             verify_public_pbmc(root, args.pbmc_archive, convert, run)

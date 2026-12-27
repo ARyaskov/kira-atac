@@ -53,6 +53,72 @@ fn matrix_market_and_npz_round_trip_exact_counts_shape_and_axes() {
     assert_eq!(first.view().indptr(), [0, 2, 2, 3]);
     assert_eq!(first.view().indices(), [0, 1, 1]);
     assert_eq!(first.view().data(), [(1 << 53) + 1, 7, u64::MAX]);
+    #[cfg(feature = "native-anndata")]
+    for format in ["h5ad", "zarr"] {
+        let out = format!("matrix.{format}");
+        let restored = format!("restored-{format}");
+        run(
+            root,
+            &[
+                "interchange",
+                "--from",
+                "kira-mex",
+                "--to",
+                format,
+                "--input",
+                "first",
+                "--out",
+                &out,
+                "--native",
+                "--python",
+                "missing-python",
+            ],
+            true,
+        );
+        for limit in ["--max-entries", "--max-axis"] {
+            run(
+                root,
+                &[
+                    "interchange",
+                    "--from",
+                    format,
+                    "--to",
+                    "kira-mex",
+                    "--input",
+                    &out,
+                    "--out",
+                    &restored,
+                    "--native",
+                    limit,
+                    "1",
+                ],
+                false,
+            );
+            assert!(!root.join(&restored).exists());
+        }
+        run(
+            root,
+            &[
+                "interchange",
+                "--from",
+                format,
+                "--to",
+                "kira-mex",
+                "--input",
+                &out,
+                "--out",
+                &restored,
+                "--native",
+            ],
+            true,
+        );
+        let matrix = read_mex(&root.join(restored)).unwrap();
+        assert_eq!(matrix.barcodes(), first.barcodes());
+        assert_eq!(matrix.features(), first.features());
+        assert_eq!(matrix.view().data(), first.view().data());
+        assert_eq!(matrix.view().indices(), first.view().indices());
+        assert_eq!(matrix.view().indptr(), first.view().indptr());
+    }
     for limit in ["--max-entries", "--max-axis"] {
         run(
             root,

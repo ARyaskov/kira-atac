@@ -640,6 +640,7 @@
         "--max-spool-bytes",
         "--max-workers",
         "--memory-budget",
+        "--native",
         "--obs",
         "--out",
         "--python",

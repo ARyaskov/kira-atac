@@ -1,4 +1,6 @@
 //! Coordinate-aware exchange with standalone sparse formats and AnnData.
+#[cfg(feature = "native-anndata")]
+mod native;
 use std::{
     fs::{self, File},
     io::{BufRead, BufReader, BufWriter, Cursor, Read, Write},
@@ -36,6 +38,9 @@ pub enum Format {
 
 #[derive(Debug, Args)]
 pub struct Interchange {
+    /// Use the Rust AnnData backend built with the native-anndata feature.
+    #[arg(long)]
+    native: bool,
     #[arg(long, value_enum)]
     from: Format,
     #[arg(long, value_enum)]
@@ -157,6 +162,13 @@ fn limits(options: &Interchange) -> kira_scio::ReadLimits {
 }
 
 fn validate_options(options: &Interchange) -> Result<()> {
+    if options.native
+        && (!cfg!(feature = "native-anndata") || !(options.from.ann() || options.to.ann()))
+    {
+        return Err(invalid(
+            "--native requires H5AD or Zarr and the native-anndata build feature",
+        ));
+    }
     let from_mex = options.from == Format::KiraMex;
     let to_mex = options.to == Format::KiraMex;
     if from_mex == to_mex {
@@ -201,6 +213,10 @@ fn npz_counts(path: &Path, options: &Interchange) -> Result<SparseMatrix<u64, u6
         MeasurementValidator::Counts,
     )
     .map_err(numeric_error)?;
+    integer_counts(matrix)
+}
+
+fn integer_counts(matrix: TypedSparseMatrix) -> Result<SparseMatrix<u64, u64>> {
     match matrix {
         TypedSparseMatrix::U8(matrix) => matrix.cast_into().map_err(numeric_error),
         TypedSparseMatrix::U16(matrix) => matrix.cast_into().map_err(numeric_error),
@@ -208,7 +224,7 @@ fn npz_counts(path: &Path, options: &Interchange) -> Result<SparseMatrix<u64, u6
         TypedSparseMatrix::U64(matrix) => Ok(matrix),
         TypedSparseMatrix::I32(matrix) => matrix.cast_into().map_err(numeric_error),
         TypedSparseMatrix::I64(matrix) => matrix.cast_into().map_err(numeric_error),
-        _ => Err(invalid("raw counts require integer NPZ values")),
+        _ => Err(invalid("raw counts require integer values")),
     }
 }
 
@@ -441,6 +457,10 @@ fn copy_optional(source: PathBuf, target: PathBuf) -> Result<()> {
 
 fn annotated_import(options: &Interchange) -> Result<AccessibilityMatrix> {
     let tmp = tempfile::tempdir_in(parent(&options.out))?;
+    #[cfg(feature = "native-anndata")]
+    if options.native {
+        return native::read(options, tmp.path());
+    }
     let mut child = python(
         options,
         "import",
@@ -518,6 +538,10 @@ fn annotated_export(options: &Interchange, matrix: &AccessibilityMatrix) -> Resu
             digest.as_deref().expect("requested digest"),
             normalized.as_ref(),
         )?;
+    }
+    #[cfg(feature = "native-anndata")]
+    if options.native {
+        return native::write(options, tmp.path(), matrix, normalized.as_ref());
     }
     let mut writer = BufWriter::new(File::create(tmp.path().join("axes.json"))?);
     serde_json::to_writer(&mut writer, &Axes::capture(matrix)).map_err(numeric_error)?;
