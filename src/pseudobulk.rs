@@ -146,36 +146,41 @@ pub fn aggregate(
         assignments.entry(group).or_default().push(cell);
     }
 
-    let mut column_offsets = vec![0];
-    let mut row_indices = Vec::new();
-    let mut values = Vec::new();
-    let mut group_ids = Vec::new();
+    let mut ids = vec![u64::MAX; matrix.barcodes().len()];
     let mut groups = Vec::new();
-    for (keys, cells) in assignments {
-        if cells.len() < min_cells {
-            continue;
-        }
-        let mut feature_totals = BTreeMap::<u32, u64>::new();
-        for &cell in &cells {
-            let (rows, counts) = matrix.view().segment(cell).expect("assigned cell");
-            for (&row, &count) in rows.iter().zip(counts) {
-                let total = feature_totals.entry(row).or_default();
-                *total = total
-                    .checked_add(count)
-                    .ok_or_else(|| invalid("pseudobulk feature count overflow"))?;
+    for (key, cells) in assignments {
+        if cells.len() >= min_cells {
+            for &column in &cells {
+                ids[column] = groups.len() as u64;
             }
+            groups.push((key, cells.len()));
         }
-        for (row, count) in feature_totals {
-            row_indices.push(row);
-            values.push(count);
-        }
-        column_offsets.push(values.len() as u64);
-        group_ids.push(format!("group-{}", group_ids.len() + 1));
-        groups.push((keys, cells.len()));
     }
     if groups.is_empty() {
         return Err(invalid("no pseudobulk groups meet the minimum cell count"));
     }
+    // Discarded cells must never be summed together. Even a discarded sum can overflow.
+    let mut count = groups.len() as u64;
+    for id in &mut ids {
+        if *id == u64::MAX {
+            *id = count;
+            count += 1;
+        }
+    }
+    let grouped = matrix
+        .view()
+        .group_columns(&ids, count)
+        .map_err(crate::matrix::numeric_error)?;
+    let (mut column_offsets, rows, mut values) = grouped.into_parts();
+    column_offsets.truncate(groups.len() + 1);
+    let nnz = column_offsets[groups.len()] as usize;
+    values.truncate(nnz);
+    let row_indices = rows
+        .into_iter()
+        .take(nnz)
+        .map(|i| u32::try_from(i).map_err(crate::matrix::numeric_error))
+        .collect::<Result<Vec<_>>>()?;
+    let group_ids = (1..=groups.len()).map(|n| format!("group-{n}")).collect();
     let mut counts = AccessibilityMatrix::from_compact(
         matrix.features().to_vec(),
         group_ids,
@@ -234,5 +239,27 @@ mod tests {
                 .values(),
             &[16_777_220]
         );
+    }
+
+    #[test]
+    fn excluded_columns_never_overflow_a_sink_group() -> Result<()> {
+        let matrix = AccessibilityMatrix::from_compact(
+            crate::matrix::read_bed(&b"chr1\t0\t2"[..])?,
+            ["a", "b", "c", "d"].map(str::to_owned).to_vec(),
+            vec![0, 1, 2, 3, 3],
+            vec![0, 0, 0],
+            vec![u64::MAX, 1, 4],
+        )?;
+        let labels = Metadata::read(
+            &b"barcode\tsample_id\na\ta\nb\tb\nc\tc\nd\tc\n"[..],
+            "barcode",
+        )?;
+        assert_eq!(aggregate(&matrix, &labels, &[], 2)?.counts.values(), [4]);
+        let labels = Metadata::read(
+            &b"barcode\tsample_id\na\ta\nb\ta\nc\tc\nd\tc\n"[..],
+            "barcode",
+        )?;
+        assert!(aggregate(&matrix, &labels, &[], 2).is_err());
+        Ok(())
     }
 }
