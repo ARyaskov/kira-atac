@@ -53,6 +53,9 @@ def verify_deep(root, binary):
     actual = float(row.split("\t")[5])
     exact = 2 * np.exp(betabinom.logpmf(np.arange(60000, 90001), 90000, 3.8, 15.2)).sum()
     assert exact <= actual < 0.002, (exact, actual)
+    _, upper = scores(90000, [60000, 0, 60000], 0.2, 0.05)
+    np.testing.assert_allclose(2 * upper[[0, 2]], actual, rtol=1e-9)
+    assert upper[1] == 1
     return {"exact": float(exact), "bound": actual}
 
 

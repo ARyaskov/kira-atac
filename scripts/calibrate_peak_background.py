@@ -26,7 +26,7 @@ def counts(path):
             begin, stop, n, x = map(int, (start, end, trials, central))
             p = float(probability)
             if (not chrom or begin < ends.get(chrom, 0) or stop <= begin
-                    or not 0 <= x <= n <= 65_536 or not 0 < p < 1):
+                    or not 0 <= x <= n <= 2**53 - 1 or not 0 < p < 1):
                 raise ValueError(f"{path}: invalid or overlapping window {chrom}:{begin}-{stop}")
             ends[chrom] = stop
             panels[n, p].append(x)
@@ -58,6 +58,17 @@ def scores(n, x, p, rho):
     nominal = np.exp(-n * kl)
     if rho == 0 or n == 0 or np.all(nominal == 1):
         return nominal, nominal
+    if n > 65_536:
+        # Evaluate every eligible factorial order independently in log space.
+        # Reuse results for equal observations and allocate at most 4096 terms.
+        unique, inverse = np.unique(x, return_inverse=True)
+        bounds = []
+        for observed in unique:
+            i = np.arange(min(observed, 4096), dtype=float)
+            factors = (n - i) / (observed - i) * (
+                (p * (1 - rho) + i * rho) / (1 - rho + i * rho))
+            bounds.append(np.exp(np.log(factors).cumsum().min(initial=0)))
+        return nominal, np.maximum(nominal, np.asarray(bounds)[inverse])
     scale = (1 - rho) / rho
     masses = np.exp(betabinom.logpmf(np.arange(n + 1), n, p * scale, (1 - p) * scale))
     tail = np.cumsum(masses[::-1])[::-1][x]

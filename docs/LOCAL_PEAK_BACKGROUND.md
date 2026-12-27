@@ -36,6 +36,9 @@ contig  start  end  trials  central_count  exposure_fraction
 Coordinates describe the entire neighborhood, including the tested bin.
 For one endpoint class, `trials` counts endpoints from the full
 neighborhood and `central_count` counts the subset in the bin.
+At high depth the calibration script evaluates the same upper bound
+independently with cumulative log moments, using up to 4096 orders
+and restricting input to exactly representable integers below 2^53.
 `exposure_fraction` is its fraction of callable exposure. The two
 tables must use disjoint contigs and the same chemistry, masking,
 exposure definition, endpoint class and window geometry. Independent
