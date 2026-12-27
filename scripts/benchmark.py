@@ -210,7 +210,7 @@ def measure(args, directory):
             verify_matrix(matrix, barcodes, feature_ids, matrix_reference)
             summary = json.loads((pipeline / "qc" / "summary.json").read_text())
             require(summary == {
-                "cells": args.cells, "fragment_rows": args.fragments,
+                "observed_barcodes": args.cells, "fragment_rows": args.fragments,
                 "supporting_pairs": expected_support, "coordinate_state": "tn5-adjusted",
             }, "Pipeline QC sample totals differ")
             cache_bytes = cache.stat().st_size

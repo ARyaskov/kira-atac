@@ -39,7 +39,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Import, quality-control, filter and analyze a single fragment library.
-    Run(RunFiles),
+    Run(Box<RunFiles>),
     /// Validate a fragment TSV or an explicitly selected KATAC cache.
     Validate {
         #[arg(long)]
@@ -357,6 +357,8 @@ enum Command {
 
 #[derive(Args)]
 struct RunFiles {
+    #[command(flatten)]
+    cell_filters: qc::CellFilters,
     #[arg(long)]
     fragments: PathBuf,
     #[arg(long)]
@@ -610,7 +612,7 @@ fn write_qc(directory: &Path, report: &qc::QcReport, metadata: &CacheMetadata) -
     output(&directory.join("libraries.tsv"), |writer| {
         writeln!(
             writer,
-            "sample_id\tlibrary_id\tcells\tfragment_rows\tsupporting_pairs"
+            "sample_id\tlibrary_id\tobserved_barcodes\tfragment_rows\tsupporting_pairs"
         )?;
         writeln!(
             writer,
@@ -622,7 +624,7 @@ fn write_qc(directory: &Path, report: &qc::QcReport, metadata: &CacheMetadata) -
     output(&directory.join("summary.json"), |writer| {
         writeln!(
             writer,
-            "{{\"cells\":{cells},\"fragment_rows\":{fragments},\"supporting_pairs\":{support},\"coordinate_state\":\"{}\"}}",
+            "{{\"observed_barcodes\":{cells},\"fragment_rows\":{fragments},\"supporting_pairs\":{support},\"coordinate_state\":\"{}\"}}",
             metadata.coordinate_state
         )?;
         Ok(())
@@ -630,7 +632,7 @@ fn write_qc(directory: &Path, report: &qc::QcReport, metadata: &CacheMetadata) -
     output(&directory.join("report.html"), |writer| {
         writeln!(
             writer,
-            "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>ATAC quality control</title><h1>ATAC quality control</h1><dl><dt>Observed cells</dt><dd>{cells}</dd><dt>Fragment rows</dt><dd>{fragments}</dd><dt>Supporting pairs</dt><dd>{support}</dd></dl><a href=\"cells.tsv\">Per-cell metrics</a></html>"
+            "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>ATAC quality control</title><h1>ATAC quality control</h1><dl><dt>Observed barcodes</dt><dd>{cells}</dd><dt>Fragment rows</dt><dd>{fragments}</dd><dt>Supporting pairs</dt><dd>{support}</dd></dl><a href=\"cells.tsv\">Per-cell metrics</a></html>"
         )?;
         Ok(())
     })
@@ -695,39 +697,33 @@ fn run_workflow(options: RunFiles) -> Result<()> {
             Cache::write_new(&cache_path, &metadata, &fragments)?;
         }
         let cache = Cache::open(&cache_path)?;
+        let mut qc_options = QcOptions::new(options.coordinates);
+        if !options.cell_filters.mitochondrial_contigs.is_empty() {
+            for name in &options.cell_filters.mitochondrial_contigs {
+                if !sizes.iter().any(|(contig, _)| contig == name) {
+                    return Err(invalid(format!("unknown mitochondrial contig {name}")));
+                }
+            }
+            qc_options.mitochondrial_contigs = options.cell_filters.mitochondrial_contigs.clone();
+        }
         let report = qc::compute_from(
             cache.fragments(),
             Some(&peaks),
             blacklist.as_deref(),
-            &QcOptions::new(options.coordinates),
+            &qc_options,
             tss.as_ref(),
         )?;
         let qc_dir = root.join("qc");
         fs::create_dir(&qc_dir)?;
         write_qc(&qc_dir, &report, &metadata)?;
 
-        let mut retained = std::collections::HashSet::new();
-        output(&qc_dir.join("filtering_reasons.tsv"), |writer| {
-            writeln!(writer, "barcode\tstatus")?;
-            for cell in &report.cells {
-                let decision = if cell.fragments < options.min_fragments {
-                    "below_minimum_fragments"
-                } else if let Some(minimum) = options.min_tss_enrichment {
-                    match cell.tss_enrichment {
-                        Some(score) if score >= minimum => "retained",
-                        Some(_) => "below_minimum_tss_enrichment",
-                        None => "unavailable_tss_enrichment",
-                    }
-                } else {
-                    "retained"
-                };
-                if decision == "retained" {
-                    retained.insert(cell.barcode.as_str());
-                }
-                writeln!(writer, "{}\t{decision}", cell.barcode)?;
-            }
-            Ok(())
-        })?;
+        let retained = qc::select(
+            &report,
+            &options.cell_filters,
+            options.min_fragments,
+            options.min_tss_enrichment,
+            &qc_dir,
+        )?;
         let counts = matrix::build_from(
             cache
                 .fragments()
@@ -762,7 +758,7 @@ fn run_workflow(options: RunFiles) -> Result<()> {
 
 fn run(command: Command) -> Result<()> {
     match command {
-        Command::Run(options) => run_workflow(options)?,
+        Command::Run(options) => run_workflow(*options)?,
         Command::Validate { input, cache } => {
             let mut count = 0u64;
             if cache {

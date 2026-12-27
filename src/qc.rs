@@ -11,6 +11,9 @@ use crate::matrix::{
 };
 use crate::{Error, Result};
 
+mod selection;
+pub use selection::{CellFilters, select};
+
 #[derive(Clone, Debug)]
 pub struct QcOptions {
     pub coordinates: CoordinateState,

@@ -1,0 +1,67 @@
+# Cell calling and barcode QC
+
+`run` uses one sample and library. Each barcode observed in the fragment
+input has one QC row. By default, the matrix contains observed barcodes
+that pass the configured QC thresholds. Supply a list of called cells
+or enable empirical calling to record a biological cell call.
+
+## Import a callset
+
+Pass `--cell-barcodes filtered_peak_bc_matrix/barcodes.tsv` to use a
+Cell Ranger callset. A list can be plain text or gzip and must contain one
+barcode per line, with no header. Matching is exact, including suffixes.
+Duplicates and a callset with no match cause an error. The report records the
+number of callset entries absent from the fragments. Imported calls mark
+biological cells before the additional QC and doublet filters are applied.
+Use a list from the same sample and library.
+
+## Empirical calling
+
+Supply `--background-barcodes background.tsv` for a conservative statistical
+cell call against barcodes independently identified as background in the
+same library. This mode uses fragment-body FRiP as its score and should use
+a predeclared peak set. Select the background without choosing controls for
+low FRiP on the same peak set. Such selection would bias the calibration.
+
+Depth bins are fixed to `[2^j, 2^(j+1))` fragment rows for nonnegative integer
+`j`. For a candidate with score `s` and `B` controls in its bin, the one-sided
+rank p-value is `(1 + count(control_score >= s)) / (1 + B)`. The comparison
+uses exact ratios and treats ties conservatively. Barcodes within a bin must
+be exchangeable under the background null. Match chemistry and library
+processing, and check for depth differences within a bin. Under this null
+the rank p-values are marginally valid. Shared controls induce dependence,
+so the adjustment uses Benjamini–Yekutieli across all candidates in the library.
+Candidates in bins without controls contribute p = 1 to the correction and
+report an unavailable result. Calls satisfy `q <= --cell-call-max-q` (default 0.05).
+A finite control set puts a lower bound of `1 / (1 + B)` on its p-values.
+Small control sets and low-signal cells can have limited power.
+
+This is one assay-conditional outlier test. Biological sensitivity and
+specificity require validation on a held-out experiment. Cell Ranger's
+mixture calling, multi-assay inference, and demultiplexing follow their own
+models. See [Bates et al. on calibration ranks](https://arxiv.org/abs/2104.08279)
+and [Benjamini and Yekutieli on dependent tests](https://doi.org/10.1214/aos/1013699998).
+
+## QC and doublets
+
+`--min-fragments`, `--min-frip`, `--min-insertion-frip`, and
+`--min-tss-enrichment` are inclusive lower bounds. The two FRiP values
+measure different units. Insertion FRiP needs Tn5-adjusted fragments.
+`--max-blacklist-fraction`, `--max-mitochondrial-fraction`, and
+`--max-nucleosome-signal` are inclusive upper bounds. Fractional thresholds
+use a 0 to 1 scale. Configure literal mitochondrial names with
+`--mitochondrial-contigs`. An unavailable required metric excludes that barcode
+and records its reason.
+
+A separate method can flag potential doublets through `--doublet-barcodes`.
+An optional `--flag-doublets-above-fragments` threshold flags unusually deep
+barcodes as candidates and also affects deep singlets. A flag affects retention
+only with `--exclude-doublets`. Multiple criteria may flag one barcode.
+
+QC exports `barcode_decisions.tsv` with call status, retention, doublet flags,
+calibration evidence and every exclusion reason. `filtering_reasons.tsv`
+retains the legacy first-reason view. `cell_selection.json` records the calling
+method, thresholds and distinct totals for observed barcodes, called cells
+among observed barcodes, and retained barcodes. Without a calling method the
+called count is null. Use the matrix's emitted barcode axis to identify the
+retained cohort.

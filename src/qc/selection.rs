@@ -1,0 +1,590 @@
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashSet};
+use std::fs::File;
+use std::io::{BufRead, BufWriter, Write};
+use std::path::{Path, PathBuf};
+
+use clap::Args;
+
+use super::{CellQc, QcReport};
+use crate::fragment::{buffered_input, valid_identifier};
+use crate::{Error, Result};
+
+/// Optional cell calling and QC policies for one library.
+#[derive(Args, Debug, Default)]
+pub struct CellFilters {
+    /// Plain or gzip table with one externally called barcode per line.
+    #[arg(long, conflicts_with = "background_barcodes")]
+    pub cell_barcodes: Option<PathBuf>,
+    /// Known background barcodes from this library for empirical FRiP cell calling.
+    #[arg(long)]
+    pub background_barcodes: Option<PathBuf>,
+    /// Maximum Benjamini-Yekutieli adjusted p-value for empirical calls (default 0.05).
+    #[arg(long, requires = "background_barcodes")]
+    pub cell_call_max_q: Option<f64>,
+    /// Minimum fragment-body FRiP on a 0 to 1 scale.
+    #[arg(long)]
+    pub min_frip: Option<f64>,
+    /// Minimum insertion FRiP on a 0 to 1 scale (requires adjusted fragments).
+    #[arg(long)]
+    pub min_insertion_frip: Option<f64>,
+    /// Maximum fraction of fragment rows overlapping the blacklist.
+    #[arg(long, requires = "blacklist")]
+    pub max_blacklist_fraction: Option<f64>,
+    /// Literal contig names for mitochondrial fragment QC.
+    #[arg(long, value_delimiter = ',')]
+    pub mitochondrial_contigs: Vec<String>,
+    /// Maximum fraction of fragment rows on mitochondrial contigs.
+    #[arg(long, requires = "mitochondrial_contigs")]
+    pub max_mitochondrial_fraction: Option<f64>,
+    /// Maximum ratio of mononucleosome to short fragment rows.
+    #[arg(long)]
+    pub max_nucleosome_signal: Option<f64>,
+    /// Plain or gzip list of barcodes flagged by an external doublet detection method.
+    #[arg(long)]
+    pub doublet_barcodes: Option<PathBuf>,
+    /// Flag barcodes above this fragment depth as potential doublets.
+    #[arg(long)]
+    pub flag_doublets_above_fragments: Option<u64>,
+    /// Exclude flagged barcodes from the matrix.
+    #[arg(long)]
+    pub exclude_doublets: bool,
+}
+
+fn invalid(message: impl Into<String>) -> Error {
+    Error::Invalid(message.into())
+}
+
+fn barcode_list(path: &Path) -> Result<HashSet<String>> {
+    let reader = buffered_input(File::open(path)?)?;
+    let mut barcodes = HashSet::new();
+    for (line, barcode) in reader.lines().enumerate() {
+        let barcode = barcode?;
+        if barcode.is_empty() {
+            continue;
+        }
+        if !valid_identifier(&barcode) {
+            return Err(invalid(format!(
+                "invalid barcode at {} line {}",
+                path.display(),
+                line + 1
+            )));
+        }
+        if !barcodes.insert(barcode) {
+            return Err(invalid(format!(
+                "duplicate barcode at {} line {}",
+                path.display(),
+                line + 1
+            )));
+        }
+    }
+    if barcodes.is_empty() {
+        return Err(invalid(format!(
+            "barcode list is empty: {}",
+            path.display()
+        )));
+    }
+    Ok(barcodes)
+}
+
+fn load_list(path: Option<&Path>) -> Result<Option<HashSet<String>>> {
+    path.map(barcode_list).transpose()
+}
+
+fn validate(report: &QcReport, filters: &CellFilters, min_tss: Option<f64>) -> Result<()> {
+    for (name, threshold) in [
+        ("minimum FRiP", filters.min_frip),
+        ("minimum insertion FRiP", filters.min_insertion_frip),
+        ("maximum blacklist fraction", filters.max_blacklist_fraction),
+        (
+            "maximum mitochondrial fraction",
+            filters.max_mitochondrial_fraction,
+        ),
+        ("maximum cell call q-value", filters.cell_call_max_q),
+    ] {
+        if threshold.is_some_and(|value| !(0.0..=1.0).contains(&value)) {
+            return Err(invalid(format!("{name} must be finite and in [0, 1]")));
+        }
+    }
+    for (name, threshold) in [
+        ("minimum TSS enrichment", min_tss),
+        ("maximum nucleosome signal", filters.max_nucleosome_signal),
+    ] {
+        if threshold.is_some_and(|value| !value.is_finite() || value < 0.0) {
+            return Err(invalid(format!("{name} must be finite and nonnegative")));
+        }
+    }
+    if filters.cell_barcodes.is_some() && filters.background_barcodes.is_some() {
+        return Err(invalid(
+            "choose either external cells or empirical cell calling",
+        ));
+    }
+    if filters.cell_call_max_q.is_some() && filters.background_barcodes.is_none() {
+        return Err(invalid(
+            "a cell calling q-value requires background barcodes",
+        ));
+    }
+    if filters.exclude_doublets
+        && filters.doublet_barcodes.is_none()
+        && filters.flag_doublets_above_fragments.is_none()
+    {
+        return Err(invalid(
+            "doublet exclusion requires a barcode list or a depth flag",
+        ));
+    }
+    if report.cells.iter().any(|cell| {
+        (filters.min_frip.is_some() || filters.background_barcodes.is_some())
+            && cell.fragments_in_peaks.is_none()
+    }) {
+        return Err(invalid("fragment FRiP selection requires peak QC"));
+    }
+    if filters.min_insertion_frip.is_some()
+        && report
+            .cells
+            .iter()
+            .any(|cell| cell.insertions_in_peaks.is_none())
+    {
+        return Err(invalid(
+            "insertion FRiP selection requires Tn5-adjusted fragments and peak QC",
+        ));
+    }
+    if filters.max_blacklist_fraction.is_some()
+        && report
+            .cells
+            .iter()
+            .any(|cell| cell.fragments_in_blacklist.is_none())
+    {
+        return Err(invalid("blacklist selection requires blacklist QC"));
+    }
+    if filters.max_mitochondrial_fraction.is_some()
+        && report
+            .cells
+            .iter()
+            .any(|cell| cell.mitochondrial_fragments.is_none())
+    {
+        return Err(invalid(
+            "mitochondrial selection requires mitochondrial contig QC",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct Score {
+    in_peaks: u64,
+    fragments: u64,
+}
+
+impl Score {
+    fn for_cell(cell: &CellQc) -> Option<Self> {
+        let in_peaks = cell.fragments_in_peaks?;
+        (cell.fragments > 0).then_some(Self {
+            in_peaks,
+            fragments: cell.fragments,
+        })
+    }
+
+    fn cmp(&self, other: &Self) -> Ordering {
+        (u128::from(self.in_peaks) * u128::from(other.fragments))
+            .cmp(&(u128::from(other.in_peaks) * u128::from(self.fragments)))
+    }
+
+    fn depth_bin(self) -> u32 {
+        self.fragments.ilog2()
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct CallEvidence {
+    background_count: usize,
+    p: Option<f64>,
+    q: Option<f64>,
+}
+
+fn background_evidence(
+    cells: &[CellQc],
+    background: &HashSet<String>,
+) -> Result<Vec<CallEvidence>> {
+    let mut calibration = BTreeMap::<u32, Vec<Score>>::new();
+    for cell in cells
+        .iter()
+        .filter(|cell| background.contains(&cell.barcode))
+    {
+        let score =
+            Score::for_cell(cell).ok_or_else(|| invalid("background FRiP is unavailable"))?;
+        calibration
+            .entry(score.depth_bin())
+            .or_default()
+            .push(score);
+    }
+    if calibration.is_empty() {
+        return Err(invalid(
+            "no background barcodes were observed in this library",
+        ));
+    }
+    for scores in calibration.values_mut() {
+        scores.sort_unstable_by(Score::cmp);
+    }
+
+    let mut evidence = vec![CallEvidence::default(); cells.len()];
+    let mut tests = Vec::new();
+    for (index, cell) in cells.iter().enumerate() {
+        if background.contains(&cell.barcode) {
+            continue;
+        }
+        if let Some(score) = Score::for_cell(cell)
+            && let Some(scores) = calibration.get(&score.depth_bin())
+        {
+            let lower = scores.partition_point(|control| control.cmp(&score).is_lt());
+            evidence[index] = CallEvidence {
+                background_count: scores.len(),
+                p: Some((1 + scores.len() - lower) as f64 / (1 + scores.len()) as f64),
+                q: None,
+            };
+        }
+        tests.push((index, evidence[index].p.unwrap_or(1.0)));
+    }
+
+    tests.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+    let m = tests.len();
+    let harmonic = (1..=m).map(|k| 1.0 / k as f64).sum::<f64>();
+    let mut adjusted = 1.0_f64;
+    for (rank, (index, p)) in tests.into_iter().enumerate().rev() {
+        adjusted = adjusted.min(p * m as f64 * harmonic / (rank + 1) as f64);
+        if evidence[index].p.is_some() {
+            evidence[index].q = Some(adjusted);
+        }
+    }
+    Ok(evidence)
+}
+
+fn check_metric(
+    reasons: &mut Vec<&'static str>,
+    threshold: Option<f64>,
+    value: Option<f64>,
+    passes: impl FnOnce(f64, f64) -> bool,
+    excluded: &'static str,
+    unavailable: &'static str,
+) {
+    if let Some(threshold) = threshold {
+        match value {
+            Some(value) if passes(value, threshold) => {}
+            Some(_) => reasons.push(excluded),
+            None => reasons.push(unavailable),
+        }
+    }
+}
+
+fn add_qc_reasons(
+    reasons: &mut Vec<&'static str>,
+    cell: &CellQc,
+    filters: &CellFilters,
+    min_fragments: u64,
+    min_tss: Option<f64>,
+) {
+    if cell.fragments < min_fragments {
+        reasons.push("below_minimum_fragments");
+    }
+    check_metric(
+        reasons,
+        min_tss,
+        cell.tss_enrichment,
+        |x, limit| x >= limit,
+        "below_minimum_tss_enrichment",
+        "unavailable_tss_enrichment",
+    );
+    check_metric(
+        reasons,
+        filters.min_frip,
+        cell.fragment_frip(),
+        |x, limit| x >= limit,
+        "below_minimum_frip",
+        "unavailable_frip",
+    );
+    check_metric(
+        reasons,
+        filters.min_insertion_frip,
+        cell.insertion_frip(),
+        |x, limit| x >= limit,
+        "below_minimum_insertion_frip",
+        "unavailable_insertion_frip",
+    );
+    check_metric(
+        reasons,
+        filters.max_blacklist_fraction,
+        cell.blacklist_fraction(),
+        |x, limit| x <= limit,
+        "above_maximum_blacklist_fraction",
+        "unavailable_blacklist_fraction",
+    );
+    check_metric(
+        reasons,
+        filters.max_mitochondrial_fraction,
+        cell.mitochondrial_fraction(),
+        |x, limit| x <= limit,
+        "above_maximum_mitochondrial_fraction",
+        "unavailable_mitochondrial_fraction",
+    );
+    check_metric(
+        reasons,
+        filters.max_nucleosome_signal,
+        cell.nucleosome_signal(),
+        |x, limit| x <= limit,
+        "above_maximum_nucleosome_signal",
+        "unavailable_nucleosome_signal",
+    );
+}
+
+fn writer(directory: &Path, name: &str) -> Result<BufWriter<File>> {
+    Ok(BufWriter::new(File::create_new(directory.join(name))?))
+}
+
+fn tsv(value: Option<impl ToString>) -> String {
+    value.map_or_else(|| "NA".to_owned(), |item| item.to_string())
+}
+
+fn json(value: Option<impl ToString>) -> String {
+    value.map_or_else(|| "null".to_owned(), |item| item.to_string())
+}
+
+/// Write the selection reports into a new output directory prepared by the caller.
+pub fn select(
+    report: &QcReport,
+    filters: &CellFilters,
+    min_fragments: u64,
+    min_tss_enrichment: Option<f64>,
+    directory: &Path,
+) -> Result<HashSet<String>> {
+    validate(report, filters, min_tss_enrichment)?;
+    let whitelist = load_list(filters.cell_barcodes.as_deref())?;
+    let background = load_list(filters.background_barcodes.as_deref())?;
+    let doublets = load_list(filters.doublet_barcodes.as_deref())?;
+    let called_threshold = background
+        .as_ref()
+        .map(|_| filters.cell_call_max_q.unwrap_or(0.05));
+    let evidence = background
+        .as_ref()
+        .map(|list| background_evidence(&report.cells, list))
+        .transpose()?;
+    let calling = whitelist.is_some() || evidence.is_some();
+    let doublet_detection = doublets.is_some() || filters.flag_doublets_above_fragments.is_some();
+    let present = |list: &Option<HashSet<String>>| {
+        list.as_ref().map(|entries| {
+            report
+                .cells
+                .iter()
+                .filter(|cell| entries.contains(&cell.barcode))
+                .count()
+        })
+    };
+    let whitelist_observed = present(&whitelist);
+    if whitelist_observed == Some(0) {
+        return Err(invalid(
+            "no externally called barcodes were observed in this library",
+        ));
+    }
+    let background_observed = present(&background);
+    let doublet_list_observed = present(&doublets);
+
+    let mut legacy = writer(directory, "filtering_reasons.tsv")?;
+    let mut decisions = writer(directory, "barcode_decisions.tsv")?;
+    writeln!(legacy, "barcode\tstatus")?;
+    writeln!(
+        decisions,
+        "barcode\tcalled_cell\tretained\tpotential_doublet\tdoublet_reasons\tbackground_barcodes_in_depth_bin\tcall_p_value\tcall_q_value\texclusion_reasons"
+    )?;
+    let mut retained = HashSet::new();
+    let mut called_cells = 0;
+    let mut flagged_doublets = 0;
+    let mut reasons = Vec::new();
+    for (index, cell) in report.cells.iter().enumerate() {
+        reasons.clear();
+        add_qc_reasons(
+            &mut reasons,
+            cell,
+            filters,
+            min_fragments,
+            min_tss_enrichment,
+        );
+        let criterion = evidence.as_ref().map(|scores| scores[index]);
+        let called = if let Some(entries) = &whitelist {
+            let called = entries.contains(&cell.barcode);
+            if !called {
+                reasons.push("not_in_called_barcodes");
+            }
+            Some(called)
+        } else if let (Some(criterion), Some(threshold), Some(background)) =
+            (criterion, called_threshold, &background)
+        {
+            if background.contains(&cell.barcode) {
+                reasons.push("known_background_barcode");
+                Some(false)
+            } else if let Some(q) = criterion.q {
+                if q <= threshold {
+                    Some(true)
+                } else {
+                    reasons.push("below_cell_call_significance");
+                    Some(false)
+                }
+            } else {
+                reasons.push("unavailable_depth_matched_background");
+                None
+            }
+        } else {
+            None
+        };
+        called_cells += usize::from(called == Some(true));
+
+        let external = doublets
+            .as_ref()
+            .is_some_and(|list| list.contains(&cell.barcode));
+        let depth = filters
+            .flag_doublets_above_fragments
+            .is_some_and(|max| cell.fragments > max);
+        let flagged = external || depth;
+        flagged_doublets += usize::from(flagged);
+        if flagged && filters.exclude_doublets {
+            reasons.push("potential_doublet");
+        }
+        let doublet_reasons = match (external, depth) {
+            (true, true) => "external_list;high_fragment_depth",
+            (true, false) => "external_list",
+            (false, true) => "high_fragment_depth",
+            (false, false) => "NA",
+        };
+        let keep = reasons.is_empty();
+        if keep {
+            retained.insert(cell.barcode.clone());
+        }
+        writeln!(
+            legacy,
+            "{}\t{}",
+            cell.barcode,
+            reasons.first().copied().unwrap_or("retained")
+        )?;
+        writeln!(
+            decisions,
+            "{}\t{}\t{keep}\t{}\t{doublet_reasons}\t{}\t{}\t{}\t{}",
+            cell.barcode,
+            tsv(called),
+            tsv(doublet_detection.then_some(flagged)),
+            tsv(criterion.map(|score| score.background_count)),
+            tsv(criterion.and_then(|score| score.p)),
+            tsv(criterion.and_then(|score| score.q)),
+            if keep {
+                "NA".to_owned()
+            } else {
+                reasons.join(";")
+            },
+        )?;
+    }
+    legacy.flush()?;
+    decisions.flush()?;
+
+    let mut summary = writer(directory, "cell_selection.json")?;
+    let method = if whitelist.is_some() {
+        "external_barcodes"
+    } else if background.is_some() {
+        "depth_stratified_empirical_frip"
+    } else {
+        "none"
+    };
+    let unmatched = |entries: &Option<HashSet<String>>, observed: Option<usize>| {
+        entries
+            .as_ref()
+            .zip(observed)
+            .map(|(entries, seen)| entries.len() - seen)
+    };
+    let fields = [
+        ("calling_method", format!(r#""{method}""#)),
+        ("observed_barcodes", report.cells.len().to_string()),
+        ("called_cells", json(calling.then_some(called_cells))),
+        ("retained_barcodes", retained.len().to_string()),
+        (
+            "potential_doublets",
+            json(doublet_detection.then_some(flagged_doublets)),
+        ),
+        (
+            "unmatched_called_barcodes",
+            json(unmatched(&whitelist, whitelist_observed)),
+        ),
+        ("background_barcodes_observed", json(background_observed)),
+        (
+            "unmatched_background_barcodes",
+            json(unmatched(&background, background_observed)),
+        ),
+        (
+            "unmatched_doublet_barcodes",
+            json(unmatched(&doublets, doublet_list_observed)),
+        ),
+        ("cell_call_max_q", json(called_threshold)),
+        ("min_fragments", min_fragments.to_string()),
+        ("min_tss_enrichment", json(min_tss_enrichment)),
+        ("min_frip", json(filters.min_frip)),
+        ("min_insertion_frip", json(filters.min_insertion_frip)),
+        (
+            "max_blacklist_fraction",
+            json(filters.max_blacklist_fraction),
+        ),
+        (
+            "max_mitochondrial_fraction",
+            json(filters.max_mitochondrial_fraction),
+        ),
+        ("max_nucleosome_signal", json(filters.max_nucleosome_signal)),
+        (
+            "flag_doublets_above_fragments",
+            json(filters.flag_doublets_above_fragments),
+        ),
+        ("exclude_doublets", filters.exclude_doublets.to_string()),
+    ];
+    writeln!(summary, "{{")?;
+    for (index, (name, value)) in fields.iter().enumerate() {
+        let separator = if index + 1 == fields.len() { "" } else { "," };
+        writeln!(summary, r#"  "{name}": {value}{separator}"#)?;
+    }
+    writeln!(summary, "}}")?;
+    summary.flush()?;
+    Ok(retained)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::qc::CellAccumulator;
+
+    #[test]
+    fn empirical_p_values_are_super_uniform_when_the_query_rank_is_exchangeable() -> Result<()> {
+        let cells: Vec<_> = [0, 1, 2, 2, 3, 4]
+            .into_iter()
+            .enumerate()
+            .map(|(index, in_peaks)| {
+                let mut row =
+                    CellAccumulator::new(&format!("cell-{index}"), false, true, false, false).row;
+                row.fragments = 4;
+                row.fragments_in_peaks = Some(in_peaks);
+                row
+            })
+            .collect();
+        let background_names: HashSet<_> = cells.iter().map(|cell| cell.barcode.clone()).collect();
+        let p_values = cells
+            .iter()
+            .enumerate()
+            .map(|(index, candidate)| {
+                let mut background = background_names.clone();
+                background.remove(&candidate.barcode);
+                Ok(background_evidence(&cells, &background)?[index].p.unwrap())
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let upper_ranks = [6, 5, 4, 4, 2, 1];
+        let n = cells.len() as f64;
+        for (p, rank) in p_values.iter().zip(upper_ranks) {
+            assert_eq!(*p, f64::from(rank) / n);
+        }
+        for rank in 1..=cells.len() {
+            let level = rank as f64 / n;
+            let rejection_count = p_values.iter().filter(|&&p| p <= level).count();
+            assert!(rejection_count <= rank);
+        }
+        Ok(())
+    }
+}
