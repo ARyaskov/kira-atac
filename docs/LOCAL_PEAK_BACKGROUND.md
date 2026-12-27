@@ -224,3 +224,89 @@ cell list. The samples are an empirical background proxy.
 
 The real window diagnostics use aggregate hit counts at raw thresholds.
 They do not establish FDR for peak calling in known cells.
+
+### Transfer across held-out donors
+
+The two GSE178428 libraries from [GSM5390933](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSM5390933)
+and [GSM5390934](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSM5390934)
+use bead-based ATAC-seq. This protocol differs from the 10x v1.1
+library above. Both complete GEO fragment streams were used.
+The extractor uses `--geo-donor Donor1` or `--geo-donor Donor2` and
+interprets the label input as the study cell metadata. It excludes
+annotated cells for that library and masks published study peaks.
+Supply hg19 sizes and inputs from the [GEO donor comparison](GEO_DONOR_PEAKS.md).
+Use odd autosomes for calibration in one donor and even autosomes for
+evaluation in the other, then reverse the roles.
+
+```sh
+for donor in 1 2; do
+  python3 scripts/make_peak_control_windows.py "donor$donor.fragments.tsv.gz" \
+    study-peaks.bed.gz study-cells.gz hg19.chrom.sizes "fit-$donor" "eval-$donor" \
+    --radius 5000 --radius 20000 --endpoint both --geo-donor "Donor$donor"
+done
+for donor in 1 2; do
+  other=$((3 - donor))
+  args=()
+  for radius in 5000 20000; do
+    for endpoint in left right; do
+      panel="$radius-$endpoint.tsv"
+      args+=(--stratum "donor$donor" "$radius" "$endpoint" "fit-$donor/$panel" "eval-$other/$panel")
+    done
+  done
+  python3 scripts/calibrate_peak_background.py --calibration-error 0.01 \
+    --out-bounds "donor$donor.bounds.tsv" "${args[@]}"
+done
+```
+
+| Training donor | Holdout donor | Window-stratum observations | Binomial / fixed / bounded at raw p <= 0.01 | Binomial / fixed / bounded at raw p <= 0.001 |
+| --- | --- | ---: | ---: | ---: |
+| GSM5390933 | GSM5390934 | 178,308 | 524 / 497 / 205 | 112 / 47 / 2 |
+| GSM5390934 | GSM5390933 | 160,697 | 357 / 356 / 186 | 76 / 31 / 2 |
+
+Window-stratum observations sum the separately counted windows for the
+two radii and two endpoint classes. The observations can overlap across
+strata. The upper bounds ranged from 0.10389 to 0.17853 from the first
+donor and 0.07553 to 0.18124 from the second. Each donor had distinct
+biological material. The use of producer-negative barcodes and a shared
+study mask makes these an empirical background proxy. No calibrated
+bounds were transferred between bead-based ATAC and 10x libraries.
+
+### Discovery cost on an annotated cell population
+
+A separate public CLI check used all 9,091,628 autosomal fragments
+assigned to the 484 producer-called 10x v1.1 barcodes. It streamed
+the same adjusted fragments to three local calls with 500-base bins,
+both 5,000- and 20,000-base flanks, no masking or exposure weights and
+q <= 0.05. The default binomial mode returned 75,354 tested bins.
+A fixed rho of 0.06 returned 3,977. The simultaneous 10x proxy
+bounds from the table above returned zero.
+
+To reproduce the comparison, select the four-column interval and
+barcode keys from the original file by the producer's
+`is__cell_barcode` column. Retain the original support field
+and restrict the fragments and genome sizes to autosomes. Use
+the same filtered input for each invocation.
+
+```sh
+kira-atac call-peaks --method local --adjusted-fragments --input selected.tsv.gz \
+  --sizes autosomes.sizes --peak-boundaries tested --bin-size 500 \
+  --background-radius 5000,20000 --max-q 0.05 --out nominal.bed
+kira-atac call-peaks --method local --adjusted-fragments --input selected.tsv.gz \
+  --sizes autosomes.sizes --peak-boundaries tested --bin-size 500 \
+  --background-radius 5000,20000 --max-q 0.05 --out fixed.bed --background-rho 0.06
+kira-atac call-peaks --method local --adjusted-fragments --input selected.tsv.gz \
+  --sizes autosomes.sizes --peak-boundaries tested --bin-size 500 \
+  --background-radius 5000,20000 --max-q 0.05 --out bounded.bed --background-rho-bounds bounds.tsv
+```
+
+Under the beta-binomial model and simultaneous coverage, the raw
+envelope dominates the true upper-tail probability at each radius
+and endpoint. This is a property of the moment bound. Empirical
+bound hits were below the nominal fractions in the twelve observed
+real holdout strata at the reported thresholds. These diagnostics
+cannot establish the assumptions for a new target, especially
+when calibration uses a population of different barcode quality.
+The zero whole-genome result demonstrates that these bounds are
+too conservative for discovering peaks in this library at the
+specified q threshold. The reference call counts do not supply
+ground truth for the missed discoveries.
