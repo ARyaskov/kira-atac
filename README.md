@@ -62,8 +62,11 @@ fraction. Read support in excess of the row count is reported separately.
 Use `run --cell-barcodes` with a filtered barcode list or supply independent
 background controls for [empirical calling](docs/CELL_CALLING.md).
 For exploratory recovery, see the [peak-count split and its measured error tradeoffs](docs/PEAK_COUNT_SPLIT.md).
-The
-default filter retains observed barcodes by QC thresholds. Use
+The default filter retains observed barcodes by QC thresholds.
+For a prespecified rule trained on another library, see
+[barcode calibration and low-depth sensitivity](docs/FROZEN_CELL_CALIBRATION.md).
+For plate assays with physical empty wells, use
+[`call-wells`](docs/INDEPENDENT_ATAC_LABELS.md) with matching depth units. Use
 `call-peaks --method local` with masks for [local enrichment](docs/PEAKS.md).
 For a single-pass FRiP test use `call-cells` with known background
 barcodes. At q <= 0.05 the empirical test selected zero cells in both
@@ -71,6 +74,8 @@ barcodes. At q <= 0.05 the empirical test selected zero cells in both
 Check control coverage before interpreting an empty call set. The
 [primary chromosome benchmark](docs/PEAK_DONOR_VALIDATION.md) uses
 external labels and `call-peaks --method local --adjusted-fragments`.
+[Stratified background bounds](docs/LOCAL_PEAK_BACKGROUND.md) are optional.
+Their conservative adjustment returned no peaks on the 10x v1.1 test library.
 
 Use `lsi --counts --input peak_matrix --components 20 --out lsi` to avoid
 materializing normalized entries. The command fails on nonconvergence
@@ -146,6 +151,11 @@ for the limitations of estimated dispersions and sparse paired designs.
 The [paired comparison](docs/POWER_PAIRED_NB.md) measures statistical power
 against Bioconductor. Use a [directional test](docs/POWER_DIRECTIONAL_NB.md)
 only when the direction was fixed before examining the contrast.
+For a two-sided design, review the experimental
+[moderated QL estimator](docs/MODERATED_QL.md),
+[power comparison](docs/MODERATED_POWER.md) and
+[donor influence check](docs/DONOR_GUARD_VALIDATION.md).
+Single-donor spikes can still inflate false discoveries.
 
 ```sh
 kira-atac merge-matrices --input donor-a=matrix-a --input donor-b=matrix-b \

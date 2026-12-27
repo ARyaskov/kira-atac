@@ -214,6 +214,22 @@
     "joint RNA and ATAC modeling"
   ],
   "commands": {
+    "call-wells": {
+      "description": "Select wells above the largest independently measured empty-well depth",
+      "options": [
+        "--empty-wells",
+        "--help",
+        "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-rss-bytes",
+        "--max-spool-bytes",
+        "--max-temp-bytes",
+        "--max-workers",
+        "--memory-budget",
+        "--out"
+      ]
+    },
     "run": {
       "description": "Import, quality-control, filter and analyze a single fragment library",
       "options": [
@@ -221,6 +237,7 @@
         "--blacklist",
         "--block-cells",
         "--cell-barcodes",
+        "--cell-calibration",
         "--cell-call-beta-binomial-diagnostics",
         "--cell-call-depth-bins-per-octave",
         "--cell-call-exact-depth",
@@ -272,12 +289,14 @@
       "options": [
         "--background-barcodes",
         "--barcode-counts",
+        "--cell-calibration",
         "--cell-call-beta-binomial-diagnostics",
         "--cell-call-depth-bins-per-octave",
         "--cell-call-exact-depth",
         "--cell-call-max-q",
         "--help",
         "--input",
+        "--library",
         "--max-axis",
         "--max-entries",
         "--max-rss-bytes",
@@ -538,6 +557,7 @@
         "--adjusted-fragments",
         "--background-radius",
         "--background-rho",
+        "--background-rho-bounds",
         "--background-weights",
         "--barcodes",
         "--bin-size",
@@ -934,6 +954,7 @@
         "--min-total-count",
         "--nb-alternative",
         "--nb-dispersion",
+        "--nb-donor-guard",
         "--nb-test",
         "--normalization",
         "--normalization-features",

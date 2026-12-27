@@ -60,11 +60,12 @@ format support and reference validation status.
 | `fragments` | Paired SAM, BAM and CRAM through `kira-bam` with optional reference FASTA. External duplicate aggregation and optional verified lexicographic QNAME order |
 | `import-fragments`, `inspect`, `export-fragments`, `query` | Single-library KATAC with single and batch region or barcode access |
 | `index-fragments` | BGZF with BED TBI or CSI via HTSlib |
-| `call-cells` | Fragment stream or three-column barcode counts to empirical FRiP decisions or an [exploratory split](PEAK_COUNT_SPLIT.md). Optional post-call FRiP filter |
+| `call-cells` | Fragment stream or three-column barcode counts to empirical FRiP decisions or an [exploratory split](PEAK_COUNT_SPLIT.md). Optional post-call FRiP filter. [Frozen thresholds](FROZEN_CELL_CALIBRATION.md) are also available to `run` |
+| `call-wells` | Plate depths with [physical control wells](INDEPENDENT_ATAC_LABELS.md) and independent training assignments |
 | `qc`, `filter-cells` | Per-cell and library TSV, length histogram, optional aggregate TSS profile, JSON summary and HTML report. Cell filtering uses a minimum input-row count |
 | `matrix`, `select-features` | Peak/custom BED or fixed-width genome tiles. [Direct peak counts](PERFORMANCE.md) also accept fragment rows. Matrix Market, KIRA MEX or 10x peak output. Tile labels are generated during export. Feature selection exports a named report |
 | `coverage`, `unify-peaks` | Sparse positive bedGraph depth and merged BED regions |
-| `call-peaks`, `consensus-peaks` | Global or masked multiscale insertion peak calls with optional [overdispersion](LOCAL_PEAK_BACKGROUND.md) and distinct-sample overlap consensus. Output starts with BED4 followed by method-specific fields |
+| `call-peaks`, `consensus-peaks` | Global or masked multiscale insertion peak calls with optional [fixed overdispersion or stratified upper bounds](LOCAL_PEAK_BACKGROUND.md) and distinct-sample overlap consensus. Output starts with BED4 followed by method-specific fields |
 | `annotate-peaks` | Gene body and promoter overlap plus nearest strand-oriented TSS distances, with ties |
 | `gene-activity` | BED6 gene body, upstream promoter or their union. Output is Matrix Market with gene regions and barcode sidecars |
 | `tfidf`, `lsi` | KIRA Peaks MEX to real Matrix Market with named axes and fitted TF-IDF parameters, then TSV embeddings, loadings, singular values and diagnostics |
@@ -74,7 +75,7 @@ format support and reference validation status.
 | `merge-matrices` | Coordinate-checked raw counts with separate sample-scoped cell IDs and barcode provenance |
 | `motif-enrichment` | Hypergeometric enrichment or [matched permutations with balance diagnostics](MOTIFS.md) |
 | `run` | Single-library import, QC, explicit cell filters and peak matrix, with optional TF-IDF and LSI |
-| `pseudobulk`, `differential` | KIRA Peaks MEX and keyed TSV metadata to sample-level counts and replicate-aware results including [prespecified NB alternatives](POWER_DIRECTIONAL_NB.md) |
+| `pseudobulk`, `differential` | KIRA Peaks MEX and keyed TSV metadata to sample-level counts and replicate-aware results including [prespecified NB alternatives](POWER_DIRECTIONAL_NB.md), [two-sided moderation](MODERATED_QL.md) and a [paired donor check](DONOR_GUARD_VALIDATION.md) |
 
 ## Matrix and QC units
 
