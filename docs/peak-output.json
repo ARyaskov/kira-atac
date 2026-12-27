@@ -1,0 +1,17 @@
+{
+  "format": "BED",
+  "coordinates": "zero_based_half_open",
+  "header": false,
+  "profiles": {
+    "fixed-bin": {
+      "columns": ["contig", "tested_start", "tested_end", "test_id", "insertions", "p_value", "q_value"],
+      "statistical_interval": [2, 3]
+    },
+    "local": {
+      "columns": ["contig", "output_start", "output_end", "test_id", "insertions", "p_value", "q_value", "summit", "tested_start", "tested_end"],
+      "statistical_interval": [9, 10],
+      "column_indices": "one_based",
+      "output_interval": "refined by default, tested with --peak-boundaries tested"
+    }
+  }
+}

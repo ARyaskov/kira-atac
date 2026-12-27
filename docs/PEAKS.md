@@ -66,7 +66,12 @@ the leftmost base. The first three columns span the observed cut sites in
 the contiguous callable segment containing the summit. The name records the
 tested bin as `contig:start-end`. The insertion count and statistics apply
 to the full callable part of the tested bin. The refined boundaries and
-summit are descriptive.
+summit are descriptive. Export with `--peak-boundaries tested` to put
+the prespecified test interval in the primary BED columns. The summit,
+tested coordinates, counts and probabilities remain identical. Use this
+option for analyses that require the interval to match the statistical
+test. The 10-column schema is listed in
+[peak-output.json](peak-output.json).
 
 Run one call per biological replicate and selected cell population.
 `--barcodes` accepts one full cache barcode per line and rejects missing or

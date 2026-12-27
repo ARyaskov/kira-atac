@@ -49,6 +49,13 @@ pub enum PeakMethod {
     Local,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+pub enum PeakBoundaries {
+    #[default]
+    Refined,
+    Tested,
+}
+
 #[derive(Args, Debug, Default)]
 pub struct PeakDesign {
     /// Background model for insertion enrichment.
@@ -66,6 +73,9 @@ pub struct PeakDesign {
     /// Complete positive integer per-base exposure track for local tests.
     #[arg(long)]
     pub background_weights: Option<PathBuf>,
+    /// Use refined or tested intervals as the first three local BED columns.
+    #[arg(long, value_enum, default_value = "refined")]
+    pub peak_boundaries: PeakBoundaries,
     /// One complete barcode per line for a single cell population or replicate.
     #[arg(long)]
     pub barcodes: Option<PathBuf>,
@@ -85,10 +95,11 @@ pub fn analyze(
         && (design.blacklist.is_some()
             || design.unmappable.is_some()
             || !design.background_radii.is_empty()
-            || design.background_weights.is_some())
+            || design.background_weights.is_some()
+            || design.peak_boundaries != PeakBoundaries::Refined)
     {
         return Err(invalid(
-            "masks and local background options require --method local",
+            "masks, local background options, and tested peak boundaries require --method local",
         ));
     }
 
@@ -146,12 +157,16 @@ pub fn analyze(
                 radii,
                 weights.as_ref(),
             )? {
+                let (start, end) = match design.peak_boundaries {
+                    PeakBoundaries::Refined => (peak.start, peak.end),
+                    PeakBoundaries::Tested => (peak.test.start, peak.test.end),
+                };
                 writeln!(
                     writer,
                     "{}\t{}\t{}\t{}:{}-{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     peak.test.contig,
-                    peak.start,
-                    peak.end,
+                    start,
+                    end,
                     peak.test.contig,
                     peak.test.start,
                     peak.test.end,

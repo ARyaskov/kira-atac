@@ -248,3 +248,21 @@ fn local_peak_weights_apply_after_masks_and_use_the_two_endpoint_exposures() {
     assert!(String::from_utf8_lossy(&failed.stderr).contains("without gaps or overlaps"));
     assert!(!fixture.path("invalid_weights.bed").exists());
 }
+
+#[test]
+fn tested_boundaries_keep_the_same_summit_and_inference() {
+    let fragments = (0..20)
+        .map(|i| fragment(format!("cell{i}"), 200, 202))
+        .collect();
+    let fixture = Fixture::new("chr1\t1000\n", fragments);
+    let refined = fixture.result("refined.bed", &["--method", "local"]);
+    let tested = fixture.result(
+        "tested.bed",
+        &["--method", "local", "--peak-boundaries", "tested"],
+    );
+    let a: Vec<_> = refined.trim_end().split('\t').collect();
+    let b: Vec<_> = tested.trim_end().split('\t').collect();
+    assert_eq!(&a[..3], ["chr1", "200", "202"]);
+    assert_eq!(&b[..3], ["chr1", "200", "300"]);
+    assert_eq!(&a[3..], &b[3..]);
+}
