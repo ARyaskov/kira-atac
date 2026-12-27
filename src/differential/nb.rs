@@ -10,6 +10,7 @@ use crate::{Error, Result};
 
 mod dispersion;
 mod f_distribution;
+mod moderation;
 
 pub(super) const MIN_DISPERSION: f64 = 1e-6;
 const PRIOR_DF: f64 = 10.0;
@@ -506,6 +507,13 @@ pub(super) fn write_analysis(
     } else {
         NbTest::QuasiLikelihood
     });
+    if method == NbTest::ModeratedQl
+        && (options.dispersion.is_some() || options.nb_alternative != NbAlternative::TwoSided)
+    {
+        return Err(invalid(
+            "moderated QL requires estimated dispersion and a two-sided alternative",
+        ));
+    }
     let pairs = if options.paired {
         paired_rows(comparison)
     } else {
@@ -556,7 +564,7 @@ pub(super) fn write_analysis(
         let feature_design = feature_model.design();
         let df = feature_design.map(|(model, _)| model.residual_df() as f64);
         let dispersion = options.dispersion.unwrap_or_else(|| match method {
-            NbTest::QuasiLikelihood => trend[index],
+            NbTest::QuasiLikelihood | NbTest::ModeratedQl => trend[index],
             NbTest::Lrt => dispersions[index].map_or(trend[index], |estimate| {
                 let df = df.unwrap_or(0.0);
                 let weight = df / (df + PRIOR_DF);
@@ -590,10 +598,22 @@ pub(super) fn write_analysis(
                 let ratio = ratio.max(0.0);
                 let log2_change = full.coefficients.last().expect("treatment coefficient")
                     / std::f64::consts::LN_2;
-                let quasi_dispersion = (method == NbTest::QuasiLikelihood)
-                    .then(|| ((full.deviance + PRIOR_DF) / (df + PRIOR_DF)).max(1.0));
-                let statistic = ratio / quasi_dispersion.unwrap_or(1.0);
+                let quasi_dispersion = match method {
+                    NbTest::QuasiLikelihood => {
+                        Some(((full.deviance + PRIOR_DF) / (df + PRIOR_DF)).max(1.0))
+                    }
+                    NbTest::ModeratedQl => {
+                        if df <= 0.0 {
+                            return None;
+                        }
+                        Some(full.deviance / df)
+                    }
+                    NbTest::Lrt => None,
+                };
+                let statistic = ratio / quasi_dispersion.unwrap_or(1.0).max(1.0);
                 let two_sided = match method {
+                    // Finalize moderated tests jointly before ranking the family.
+                    NbTest::ModeratedQl => 1.0,
                     NbTest::Lrt => chi_square_tail(statistic),
                     NbTest::QuasiLikelihood => f_distribution::upper_tail(statistic, df + PRIOR_DF),
                 };
@@ -606,18 +626,24 @@ pub(super) fn write_analysis(
                     p,
                 })
             });
+        let converged = estimate.is_some();
         rows.push(RowResult {
             feature,
             dispersion,
             estimate,
             failure,
-            denominator_df: df
-                .filter(|_| method == NbTest::QuasiLikelihood)
-                .map(|df| df + PRIOR_DF),
+            denominator_df: match method {
+                NbTest::Lrt => None,
+                NbTest::QuasiLikelihood => df.map(|df| df + PRIOR_DF),
+                NbTest::ModeratedQl => df.filter(|_| converged),
+            },
             adjusted: 1.0,
         });
     }
 
+    if method == NbTest::ModeratedQl {
+        moderation::apply(&mut rows, &abundances)?;
+    }
     let mut order: Vec<_> = (0..rows.len()).collect();
     let p_value = |row: &RowResult| row.estimate.as_ref().map_or(1.0, |estimate| estimate.p);
     order.sort_unstable_by(|&l, &r| p_value(&rows[l]).total_cmp(&p_value(&rows[r])));
@@ -643,6 +669,7 @@ pub(super) fn write_analysis(
     let nonestimable = count_failures("nonestimable-contrast");
     let nonconverged = count_failures("nonconverged");
     let method_name = match method {
+        NbTest::ModeratedQl => "moderated-ql",
         NbTest::Lrt => "lrt",
         NbTest::QuasiLikelihood => "quasi-likelihood",
     };

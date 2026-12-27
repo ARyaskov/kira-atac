@@ -34,6 +34,8 @@ pub enum DispersionMethod {
 pub enum NbTest {
     Lrt,
     QuasiLikelihood,
+    /// Experimental two-sided QL test with estimated residual-scale moderation.
+    ModeratedQl,
 }
 
 /// Direction of the prespecified condition alternative for NB inference.

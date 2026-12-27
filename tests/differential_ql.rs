@@ -243,3 +243,94 @@ fn paired_ql_profiles_out_zero_donors_and_keeps_the_full_bh_family() {
     assert_eq!(fit[6], "nonestimable-contrast");
     assert_eq!(fit[10], "NA");
 }
+
+#[test]
+fn moderated_two_sided_test_retains_the_family_and_is_symmetric() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let counts = root.join("pseudobulk/counts");
+    fs::create_dir_all(&counts).unwrap();
+    let mut peaks = String::new();
+    let mut names = String::new();
+    let mut matrix = String::from("%%MatrixMarket matrix coordinate integer general\n26 8 204\n");
+    for i in 0..26 {
+        writeln!(peaks, "chr1\t{i}\t{}\tp{i}", i + 1).unwrap();
+        writeln!(names, "p{i}\tp{i}\tPeaks").unwrap();
+        for j in 0..8 {
+            if i == 25 && j < 4 {
+                continue;
+            }
+            let k = match i {
+                0 => [9, 10, 11, 12, 39, 40, 41, 42][j],
+                1 => [39, 40, 41, 42, 9, 10, 11, 12][j],
+                2 if j == 0 => 4000,
+                _ => 10 + (i + j) % 4,
+            };
+            writeln!(matrix, "{} {} {k}", i + 1, j + 1).unwrap();
+        }
+    }
+    fs::write(counts.join("peaks.bed"), peaks).unwrap();
+    gzip(&counts.join("features.tsv.gz"), &names);
+    gzip(&counts.join("matrix.mtx.gz"), &matrix);
+    let mut groups = String::from("group_id\tsample_id\tcell_count\n");
+    let mut samples = String::from("sample_id\tcondition\texposure\n");
+    let mut ids = String::new();
+    for i in 0..8 {
+        writeln!(ids, "g{i}").unwrap();
+        writeln!(groups, "g{i}\ts{i}\t1").unwrap();
+        writeln!(samples, "s{i}\t{}\t100", if i < 4 { "A" } else { "B" }).unwrap();
+    }
+    gzip(&counts.join("barcodes.tsv.gz"), &ids);
+    fs::write(root.join("pseudobulk/groups.tsv"), groups).unwrap();
+    fs::write(root.join("samples.tsv"), samples).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_kira-atac"))
+            .current_dir(root)
+            .args([
+                "differential",
+                "--allow-legacy",
+                "--input",
+                "pseudobulk",
+                "--metadata",
+                "samples.tsv",
+                "--contrast",
+                "condition,B,A",
+                "--method",
+                "negative-binomial",
+                "--nb-test",
+                "moderated-ql",
+                "--exposure-column",
+                "exposure",
+                "--out",
+                "-",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = run(&[]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    let table: Vec<Vec<_>> = text
+        .lines()
+        .skip(1)
+        .map(|line| line.split('\t').collect())
+        .collect();
+    assert_eq!(table.len(), 26);
+    let val = |i: usize, j: usize| table[i][j].parse::<f64>().unwrap();
+    assert!(val(0, 1) > 1.9 && val(1, 1) < -1.9);
+    assert!((val(0, 4) / val(1, 4) - 1.0).abs() < 1e-8);
+    assert!((val(0, 5) / val(0, 4) - 13.0).abs() < 1e-6);
+    assert!(val(0, 10) > 6.0);
+    assert_eq!(val(2, 10), 6.0);
+    assert_eq!(table[25][4], "NA");
+    assert_eq!(table[25][10], "NA");
+    assert!(table.iter().all(|r| r[7] == "moderated-ql"));
+    for invalid in [["--nb-alternative", "less"], ["--dispersion", "0.2"]] {
+        assert!(!run(&invalid).status.success());
+    }
+}
