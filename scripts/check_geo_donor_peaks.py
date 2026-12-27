@@ -2,6 +2,7 @@
 """Evaluate local peaks from full-depth GSE178428 control libraries."""
 
 import argparse
+from bisect import bisect_left
 from collections import Counter
 import csv
 import gzip
@@ -124,11 +125,22 @@ def territory(data):
     return sum(stop - start for regions in data.values() for start, stop in regions)
 
 
+def hit_count(bins, territory_by_chrom):
+    """Count original intervals overlapping any disjoint reference segment."""
+    hits = 0
+    for chrom, start, end in bins:
+        segments = territory_by_chrom.get(chrom, [])
+        index = bisect_left(segments, (end,))
+        hits += index > 0 and segments[index - 1][1] > start
+    return hits
+
+
 def compare(args):
     a, b = (union(bed(path)) for path in args.called)
     if not a or not b:
         raise ValueError("both libraries must produce peaks")
-    reference = union((c, l, r) for c, l, r in bed(args.study_peaks) if c in PRIMARY)
+    study = [(c, l, r) for c, l, r in bed(args.study_peaks) if c in PRIMARY]
+    reference = union(study)
     if not reference:
         raise ValueError("study peak set is empty")
     overlap = [(c, l, r) for c, l, r, n in support([a, b]) if n == 2]
@@ -142,9 +154,14 @@ def compare(args):
     common = sum(r - l for _, l, r in overlap)
     result = {"shared_bases": common, "between_donor_jaccard":
               common / (territory(a) + territory(b) - common)}
-    for donor, called in zip(SAMPLES, [a, b], strict=True):
+    result["study_intervals"] = len(study)
+    result["study_bases"] = territory(reference)
+    for donor, called, path in zip(SAMPLES, [a, b], args.called, strict=True):
         bases = sum(r - l for _, l, r, n in support([called, reference]) if n == 2)
-        result[donor] = {"called_bases": territory(called), "study_overlap_bases": bases,
+        bins = list(bed(path))
+        result[donor] = {"called_bins": len(bins), "bins_overlapping_study": hit_count(bins, reference),
+                         "study_intervals_overlapping_calls": hit_count(study, called),
+                         "called_bases": territory(called), "study_overlap_bases": bases,
                          "study_jaccard": bases / (territory(called) + territory(reference) - bases)}
     print(json.dumps(result, indent=2))
 

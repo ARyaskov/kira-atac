@@ -52,6 +52,11 @@ def run(binary, root):
     assert consensus["between_donor_jaccard"] == 1.0
     assert consensus["shared_bases"] == 11_000
     assert consensus["Donor1"]["study_jaccard"] == 1 / 22
+    assert consensus["Donor1"]["bins_overlapping_study"] == 1
+    assert consensus["Donor1"]["study_intervals_overlapping_calls"] == 1
+    from check_geo_donor_peaks import hit_count
+    assert hit_count([("c", 0, 5), ("c", 5, 7), ("c", 7, 10)],
+                     {"c": [(5, 7)]}) == 1
 
 
 def main():
