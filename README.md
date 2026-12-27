@@ -52,7 +52,10 @@ The fragment TSV has five columns for contig, start, end, barcode and read
 support, with optional strand in column six. Read support remains separate
 from fragment rows. If several records describe the same fragment, run
 `dedup` before import to count one row per coordinate, barcode and strand key.
-Use a separate cache for each sample and library.
+Use a separate cache for each sample and library. Declare
+`--deduplication collapsed` on import only when the source has been
+collapsed. Unknown and uncollapsed inputs report `NA` for the duplicate
+fraction. Read support in excess of the row count is reported separately.
 
 Use `run --cell-barcodes` with a filtered barcode list or supply independent
 background controls for [empirical calling](docs/CELL_CALLING.md). The
@@ -124,7 +127,13 @@ contract.
 
 Use the same verified reference, features and counting units for each input
 matrix. Sample labels scope repeated barcodes. The merge command writes the
-namespaced cell IDs and their source sample labels in `cells.tsv`.
+namespaced cell IDs, original barcodes, sample labels, library IDs and
+namespaces in `cells.tsv`. Technical libraries of the same biological sample
+aggregate into one sample by default. Use `--multiplexed` only with independently
+verified barcode assignments. Maintain donor IDs in sample metadata.
+Keep `groups.tsv` with the pseudobulk count bundle. `members.tsv` records the
+retained cells. See [differential calibration](docs/DIFFERENTIAL_CALIBRATION.md)
+for the limitations of estimated dispersions and sparse paired designs.
 
 ```sh
 kira-atac merge-matrices --input donor-a=matrix-a --input donor-b=matrix-b \
@@ -153,6 +162,16 @@ Keep `matrix_metadata.json` with the matrix. Import and run accept
 Without a FASTA, equal lengths and reference labels provide weaker
 evidence. Legacy inputs require an explicit `--allow-legacy` for
 merge, pseudobulk and differential analysis.
+
+## Operational limits
+
+Global `--max-entries` and `--max-axis` apply to imported count and normalized
+matrices. `--max-workers` caps matrix and permutation threads.
+`--memory-budget` caps the configured sort and LSI workspaces. It does not
+bound total resident memory. `--max-spool-bytes` limits each temporary
+Matrix Market body during block export, independently of cache snapshots,
+alignment sorting, and final compressed files. Reserve temporary space
+for these operations. See [compatibility](docs/COMPATIBILITY.md).
 
 ## Documentation
 

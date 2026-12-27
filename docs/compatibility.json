@@ -174,6 +174,9 @@
         "--blacklist",
         "--block-cells",
         "--cell-barcodes",
+        "--cell-call-beta-binomial-diagnostics",
+        "--cell-call-depth-bins-per-octave",
+        "--cell-call-exact-depth",
         "--cell-call-max-q",
         "--contig-aliases",
         "--coordinates",
@@ -186,9 +189,14 @@
         "--help",
         "--library",
         "--lsi-components",
+        "--max-axis",
         "--max-blacklist-fraction",
+        "--max-entries",
         "--max-mitochondrial-fraction",
         "--max-nucleosome-signal",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--min-fragments",
         "--min-frip",
         "--min-insertion-frip",
@@ -205,7 +213,8 @@
         "--sorted",
         "--tfidf",
         "--threads",
-        "--tss"
+        "--tss",
+        "--tss-cohort"
       ]
     },
     "validate": {
@@ -213,16 +222,27 @@
       "options": [
         "--cache",
         "--help",
-        "--input"
+        "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget"
       ]
     },
     "import-fragments": {
       "description": "Import a single sample and library into an indexed KATAC cache",
       "options": [
         "--coordinates",
+        "--deduplication",
         "--help",
         "--input",
         "--library",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--output",
         "--reference",
         "--reference-fasta",
@@ -238,6 +258,11 @@
         "--help",
         "--index",
         "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--output"
       ]
     },
@@ -247,6 +272,11 @@
         "--help",
         "--index",
         "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--output"
       ]
     },
@@ -254,7 +284,12 @@
       "description": "Report cache metadata and the row count",
       "options": [
         "--help",
-        "--input"
+        "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget"
       ]
     },
     "query": {
@@ -266,6 +301,11 @@
         "--end",
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--output",
         "--regions",
         "--start"
@@ -276,6 +316,11 @@
       "options": [
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--output",
         "--run-bytes",
         "--temp-dir"
@@ -286,6 +331,11 @@
       "options": [
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--output",
         "--run-bytes",
         "--temp-dir"
@@ -296,7 +346,12 @@
       "options": [
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
         "--max-length",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--min-length",
         "--min-support",
         "--output"
@@ -308,6 +363,11 @@
         "--drop-unmatched",
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--output",
         "--whitelist"
       ]
@@ -324,12 +384,18 @@
         "--help",
         "--input",
         "--mate-barcodes",
+        "--max-axis",
+        "--max-entries",
         "--max-length",
         "--max-pending-pairs",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--min-length",
         "--min-mapq",
         "--name-sorted",
         "--output",
+        "--pair-geometry",
         "--reference-fasta",
         "--tn5-shift"
       ]
@@ -339,6 +405,11 @@
       "options": [
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--mode",
         "--output",
         "--weight-by-support"
@@ -349,7 +420,12 @@
       "options": [
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
         "--max-gap",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--output"
       ]
     },
@@ -357,15 +433,23 @@
       "description": "Call enriched insertion windows using global or local background",
       "options": [
         "--background-radius",
+        "--background-weights",
         "--barcodes",
         "--bin-size",
         "--blacklist",
         "--help",
         "--input",
+        "--local-block-bins",
+        "--max-axis",
+        "--max-entries",
         "--max-q",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--method",
         "--min-insertions",
         "--out",
+        "--peak-boundaries",
         "--sizes",
         "--unmappable"
       ]
@@ -373,18 +457,31 @@
     "consensus-peaks": {
       "description": "Retain bases supported by multiple independent peak sets",
       "options": [
+        "--contig-aliases",
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--min-samples",
-        "--out"
+        "--out",
+        "--sizes"
       ]
     },
     "annotate-peaks": {
       "description": "Annotate peaks with overlap and nearest-TSS relationships",
       "options": [
+        "--contig-aliases",
         "--genes",
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--out",
         "--sizes",
         "--upstream"
@@ -393,11 +490,21 @@
     "gene-activity": {
       "description": "Count accessibility in annotated gene bodies and promoters",
       "options": [
+        "--alternative-tss",
+        "--ambiguous-cuts",
+        "--contig-aliases",
         "--counting",
+        "--decay-bases",
         "--genes",
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--out",
+        "--peak-gene-links",
         "--region",
         "--sizes",
         "--upstream"
@@ -408,6 +515,11 @@
       "options": [
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--output"
       ]
     },
@@ -418,6 +530,11 @@
         "--contig-aliases",
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--mitochondrial-contigs",
         "--out",
         "--peaks",
@@ -425,6 +542,7 @@
         "--sizes",
         "--tss",
         "--tss-center-radius",
+        "--tss-cohort",
         "--tss-flank-end",
         "--tss-flank-start"
       ]
@@ -434,6 +552,11 @@
       "options": [
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--min-fragments",
         "--output"
       ]
@@ -443,6 +566,11 @@
       "options": [
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--min-cells",
         "--min-count",
         "--output"
@@ -454,6 +582,11 @@
         "--help",
         "--idf",
         "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--method",
         "--out",
         "--scale"
@@ -462,12 +595,17 @@
     "import-matrix": {
       "description": "Import Cell Ranger counts, retaining paired RNA columns for ARC",
       "options": [
+        "--barcode-state",
+        "--deduplication",
         "--format",
         "--help",
         "--input",
         "--library",
-        "--max-axis-len",
+        "--max-axis",
         "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--out",
         "--reference",
         "--sample"
@@ -479,6 +617,11 @@
         "--format",
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--out"
       ]
     },
@@ -493,6 +636,9 @@
         "--lsi",
         "--max-axis",
         "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--obs",
         "--out",
         "--python",
@@ -507,7 +653,12 @@
         "--components",
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
         "--max-iterations",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--memory-limit",
         "--method",
         "--model",
@@ -522,6 +673,11 @@
       "options": [
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--memory-limit",
         "--model",
         "--out"
@@ -535,7 +691,12 @@
         "--counts",
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
         "--max-iterations",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--memory-limit",
         "--method",
         "--out",
@@ -554,6 +715,12 @@
         "--gc-bins",
         "--help",
         "--mappability-bins",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
+        "--motif-universe",
         "--occurrences",
         "--out",
         "--peak-covariates",
@@ -569,6 +736,11 @@
         "--allow-legacy",
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--out"
       ]
     },
@@ -579,8 +751,14 @@
         "--group-by",
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--metadata",
         "--min-cells",
+        "--multiplexed",
         "--out"
       ]
     },
@@ -598,13 +776,23 @@
         "--exposure-column",
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--metadata",
         "--method",
         "--min-nonzero-samples",
         "--min-replicates",
         "--min-total-count",
+        "--nb-dispersion",
+        "--nb-test",
+        "--normalization",
+        "--normalization-features",
         "--out",
         "--paired",
+        "--permutation-threads",
         "--permutations",
         "--seed",
         "--stratum"
@@ -622,6 +810,11 @@
         "--format",
         "--help",
         "--input",
+        "--max-axis",
+        "--max-entries",
+        "--max-spool-bytes",
+        "--max-workers",
+        "--memory-budget",
         "--out",
         "--sizes",
         "--threads",

@@ -84,7 +84,7 @@ an additional group attribute consumed on re-import.
 
 ## Resource limits
 
-Default conversion limits are ten million entries and ten million
+Default conversion limits are one hundred million entries and ten million
 observations or features per axis. Raise `--max-entries` and
 `--max-axis` for a larger working set. NPZ additionally inherits
 `kira-matrix-io` archive and decompression limits. AnnData exchange

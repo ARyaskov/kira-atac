@@ -153,3 +153,30 @@ scanning, chromVAR deviations, joint RNA/ATAC modeling, de novo multiplet
 classification and multi-library fragment merging are
 outside the current command set. Unrecognized commands, flags and output
 formats fail explicitly.
+
+## Library and output contracts
+
+Merging compares declared source identities and, for new KATAC-derived
+matrices, a SHA-256 digest of sorted row data and both dictionaries.
+Changing labels alone cannot create independent replicates. Distinct
+cells or counts cannot establish biological independence. Verify donor
+assignments before fitting a model. Source-free legacy and vendor imports
+do not supply the KATAC row digest. Distinct biological sources could
+produce identical observations, particularly in tiny fixtures.
+
+`differential`, `fragments` and `motif-enrichment` prepare requested companion
+files before publishing the primary result. New destinations must be
+distinct. A failed link rolls back the files linked by the command. Standard
+output with companions is buffered on disk and emitted last. A broken pipe
+can leave a partial stream. A filesystem crash or termination between
+links can leave companions without the main result. Use a private empty
+output directory and check the exit status. Independent paths do not
+constitute a crash-atomic transaction.
+
+Use `qc --qc-profile signac-fast --tss-cohort cells.txt` with `--tss` and
+`--sizes` to freeze the mean used for zero-flank imputation. The cohort
+contains one observed barcode per line. The command still reports every
+observed barcode. The default uses all observed barcodes. Compare primary
+QC with a second run using a prespecified called-cell list. The report
+records `tss_cohort_size` and the per-cell `tss_flank_imputed` flag.
+Zero mean flank signal leaves enrichment unavailable.
