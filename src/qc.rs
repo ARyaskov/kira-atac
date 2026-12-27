@@ -395,6 +395,39 @@ pub fn compute_from<'a>(
     options: &QcOptions,
     tss: Option<&TssIndex>,
 ) -> Result<QcReport> {
+    compute_inner(fragments, peaks, blacklist, options, tss, false)
+}
+
+/// Traverse one cell at a time so only one peak membership set is live.
+pub fn compute_cache(
+    cache: &crate::cache::Cache,
+    peaks: Option<&[Feature]>,
+    blacklist: Option<&[Feature]>,
+    options: &QcOptions,
+    tss: Option<&TssIndex>,
+) -> Result<QcReport> {
+    if options.coordinates != cache.metadata().coordinate_state {
+        return Err(Error::Invalid("QC coordinates disagree with cache".into()));
+    }
+    let mut opts = options.clone();
+    opts.deduplication = cache.resolved_deduplication(opts.deduplication)?;
+    compute_inner(
+        (0..cache.barcode_names().len()).flat_map(|id| cache.by_cell_id(id)),
+        peaks,
+        blacklist,
+        &opts,
+        tss,
+        true,
+    )
+}
+fn compute_inner<'a>(
+    fragments: impl IntoIterator<Item = FragmentRef<'a>>,
+    peaks: Option<&[Feature]>,
+    blacklist: Option<&[Feature]>,
+    options: &QcOptions,
+    tss: Option<&TssIndex>,
+    grouped: bool,
+) -> Result<QcReport> {
     let thresholds = [
         options.nucleosome_free_max,
         options.mononucleosome_max,
@@ -419,12 +452,20 @@ pub fn compute_from<'a>(
         .collect::<HashSet<_>>();
     let peaks = peaks.map(FeatureIndex::new).transpose()?;
     let blacklist = blacklist.map(FeatureIndex::new).transpose()?;
-    let mut accumulators = BTreeMap::new();
+    let mut accumulators = BTreeMap::<&str, CellAccumulator>::new();
+    let mut last = None;
     let mut fragment_lengths = BTreeMap::new();
     let mut tss_profile = tss.map(|_| BTreeMap::new());
 
     for fragment in fragments {
         validate_fragment(fragment)?;
+        if grouped
+            && let Some(prev) = last.replace(fragment.barcode)
+            && prev != fragment.barcode
+            && let Some(prior) = accumulators.get_mut(prev)
+        {
+            prior.row.accessible_peaks = prior.hit_peaks.take().map(|hits| hits.len());
+        }
         let cell = accumulators.entry(fragment.barcode).or_insert_with(|| {
             CellAccumulator::new(
                 fragment.barcode,
@@ -511,7 +552,10 @@ pub fn compute_from<'a>(
     let cells = accumulators
         .into_values()
         .map(|mut cell| {
-            cell.row.accessible_peaks = cell.hit_peaks.map(|peaks| peaks.len());
+            cell.row.accessible_peaks = cell
+                .hit_peaks
+                .map(|peaks| peaks.len())
+                .or(cell.row.accessible_peaks);
             if let Some(index) = tss {
                 cell.row.tss_enrichment = ratio(cell.row.tss_center_insertions, index.center_bases)
                     .zip(

@@ -32,6 +32,20 @@ fn fixture(d: &Path) {
         ],
         true,
     );
+    let cache = kira_atac::cache::Cache::open(d.join("k")).unwrap();
+    let peaks = kira_atac::matrix::read_bed(&b"c\t0\t9\tp\n"[..]).unwrap();
+    let opts = kira_atac::qc::QcOptions::new(cache.metadata().coordinate_state);
+    let mut expected = Vec::new();
+    let mut actual = Vec::new();
+    kira_atac::qc::compute_from(cache.fragments(), Some(&peaks), None, &opts, None)
+        .unwrap()
+        .write_cells(&mut expected)
+        .unwrap();
+    kira_atac::qc::compute_cache(&cache, Some(&peaks), None, &opts, None)
+        .unwrap()
+        .write_cells(&mut actual)
+        .unwrap();
+    assert_eq!(expected, actual);
     for name in ["m", "copy"] {
         run(
             d,

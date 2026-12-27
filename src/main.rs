@@ -990,8 +990,8 @@ fn run_workflow(options: RunFiles) -> Result<()> {
             }
             qc_options.mitochondrial_contigs = options.cell_filters.mitochondrial_contigs.clone();
         }
-        let report = qc::compute_from(
-            cache.fragments(),
+        let report = qc::compute_cache(
+            &cache,
             Some(&peaks),
             blacklist.as_deref(),
             &qc_options,
@@ -1527,8 +1527,8 @@ fn run(command: Command) -> Result<()> {
             } else {
                 None
             };
-            let report = qc::compute_from(
-                cache.fragments(),
+            let report = qc::compute_cache(
+                &cache,
                 peaks.as_deref(),
                 blacklist.as_deref(),
                 &options,
