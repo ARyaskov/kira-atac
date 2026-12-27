@@ -95,6 +95,9 @@ pub struct DifferentialDesign {
     /// NB test. Defaults to QL with estimated dispersion and LRT with fixed dispersion.
     #[arg(long, value_enum)]
     pub nb_test: Option<NbTest>,
+    /// With paired moderated QL, require the effect to survive each donor omission.
+    #[arg(long)]
+    pub nb_donor_guard: bool,
     /// Prespecified NB alternative for the treated-to-control rate ratio.
     #[arg(long, value_enum, default_value = "two-sided")]
     pub nb_alternative: NbAlternative,
@@ -124,6 +127,7 @@ impl Default for DifferentialDesign {
             normalization_features: None,
             permutation_threads: 1,
             nb_test: None,
+            nb_donor_guard: false,
             nb_alternative: NbAlternative::TwoSided,
             nb_dispersion: DispersionMethod::Pearson,
             dispersion: None,
@@ -211,6 +215,7 @@ impl<'a> Comparison<'a> {
                 || design.batch_column.is_some()
                 || !design.covariate.is_empty()
                 || design.dispersion.is_some()
+                || design.nb_donor_guard
                 || design.nb_test.is_some()
                 || design.nb_alternative != NbAlternative::TwoSided
                 || design.nb_dispersion != DispersionMethod::Pearson)

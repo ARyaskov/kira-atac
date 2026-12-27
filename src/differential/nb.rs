@@ -488,6 +488,43 @@ fn all_zero_condition(comparison: &Comparison<'_>, response: &[f64]) -> bool {
     !positive.into_iter().all(|value| value)
 }
 
+// Dropping a donor is equivalent to profiling out its all-zero pair.
+// Keep original offsets, dispersion and full-model nuisance constraints.
+fn donor_sensitive(
+    design: &ModelDesign,
+    response: &mut [f64],
+    pairs: &[[usize; 2]],
+    dispersion: f64,
+    effect: f64,
+) -> bool {
+    for &[a, b] in pairs {
+        let saved = (response[a], response[b]);
+        if saved == (0.0, 0.0) {
+            continue;
+        }
+        response[a] = 0.0;
+        response[b] = 0.0;
+        let omitted = feature_fit(design, response, pairs);
+        let reduced = omitted.design().and_then(|(model, y)| {
+            if ![0, 1]
+                .into_iter()
+                .all(|side| pairs.iter().any(|pair| response[pair[side]] > 0.0))
+            {
+                return None;
+            }
+            let fitted = fit(&model.full, y, &model.offsets, dispersion)?;
+            Some(*fitted.coefficients.last()? / std::f64::consts::LN_2)
+        });
+        (response[a], response[b]) = saved;
+        if !reduced
+            .is_some_and(|v| v.is_finite() && v * effect > 0.0 && v.abs() > 0.5 * effect.abs())
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) fn write_analysis(
     comparison: &Comparison<'_>,
     options: &DifferentialDesign,
@@ -512,6 +549,11 @@ pub(super) fn write_analysis(
     {
         return Err(invalid(
             "moderated QL requires estimated dispersion and a two-sided alternative",
+        ));
+    }
+    if options.nb_donor_guard && (method != NbTest::ModeratedQl || !options.paired) {
+        return Err(invalid(
+            "donor guard requires --paired and --nb-test moderated-ql",
         ));
     }
     let pairs = if options.paired {
@@ -644,6 +686,23 @@ pub(super) fn write_analysis(
     if method == NbTest::ModeratedQl {
         moderation::apply(&mut rows, &abundances)?;
     }
+    if options.nb_donor_guard {
+        for row in &mut rows {
+            if let Some(estimate) = &mut row.estimate {
+                counts.fill(row.feature, &mut response)?;
+                if donor_sensitive(
+                    &design,
+                    &mut response,
+                    &pairs,
+                    row.dispersion,
+                    estimate.log2_change,
+                ) {
+                    row.failure = "donor-sensitive";
+                    estimate.p = 1.0;
+                }
+            }
+        }
+    }
     let mut order: Vec<_> = (0..rows.len()).collect();
     let p_value = |row: &RowResult| row.estimate.as_ref().map_or(1.0, |estimate| estimate.p);
     order.sort_unstable_by(|&l, &r| p_value(&rows[l]).total_cmp(&p_value(&rows[r])));
@@ -669,6 +728,7 @@ pub(super) fn write_analysis(
     let nonestimable = count_failures("nonestimable-contrast");
     let nonconverged = count_failures("nonconverged");
     let method_name = match method {
+        NbTest::ModeratedQl if options.nb_donor_guard => "moderated-ql-guarded",
         NbTest::ModeratedQl => "moderated-ql",
         NbTest::Lrt => "lrt",
         NbTest::QuasiLikelihood => "quasi-likelihood",
@@ -702,12 +762,17 @@ pub(super) fn write_analysis(
             .denominator_df
             .map_or_else(|| "NA".to_owned(), |df| df.to_string());
         if let Some(estimate) = row.estimate {
+            let status = if row.failure == "donor-sensitive" {
+                row.failure
+            } else {
+                "converged"
+            };
             let quasi = estimate
                 .quasi_dispersion
                 .map_or_else(|| "NA".to_owned(), |x| x.to_string());
             writeln!(
                 writer,
-                "{id}\t{}\t{}\t{}\t{}\t{}\tconverged\t{method_name}\t{}\t{quasi}\t{test_df}",
+                "{id}\t{}\t{}\t{}\t{}\t{}\t{status}\t{method_name}\t{}\t{quasi}\t{test_df}",
                 estimate.log2_change,
                 row.dispersion,
                 estimate.likelihood_ratio,
@@ -752,5 +817,36 @@ mod tests {
         assert!((fit.coefficients[1] - 4.0_f64.ln()).abs() < 1e-8);
         assert!(fit.means[..4].iter().all(|m| (m - 20.0).abs() < 1e-7));
         assert!(fit.means[4..].iter().all(|m| (m - 80.0).abs() < 1e-7));
+    }
+    #[test]
+    fn donor_omission_preserves_the_response_and_rejects_single_donor_effects() {
+        let pairs = [[0, 4], [1, 5], [2, 6], [3, 7]];
+        let null: Vec<Vec<f64>> = (0..8)
+            .map(|i| (0..4).map(|j| f64::from(i % 4 == j)).collect())
+            .collect();
+        let full = null
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let mut x = row.clone();
+                x.push(f64::from(i >= 4));
+                x
+            })
+            .collect();
+        let design = ModelDesign {
+            null,
+            full,
+            offsets: vec![0.0; 8],
+        };
+        for (mut y, expected) in [
+            ([10., 10., 10., 10., 20., 20., 20., 20.], false),
+            ([10., 10., 10., 10., 10., 10., 10., 50.], true),
+            ([10., 10., 10., 10., 0., 0., 0., 80.], true),
+            ([10., 10., 10., 10., 9., 9., 9., 53.], true),
+        ] {
+            let original = y;
+            assert_eq!(donor_sensitive(&design, &mut y, &pairs, 0.1, 1.0), expected);
+            assert_eq!(original, y);
+        }
     }
 }
