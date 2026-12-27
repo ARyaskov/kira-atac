@@ -258,3 +258,52 @@ fn five_prime_endpoints_and_geometry_are_independent() {
         }
     }
 }
+
+#[test]
+fn query_grouped_kira_bam_fixmate_output_preserves_atac_cut_geometry() {
+    use kira_bam::{cli::FixmateArgs, fixmate};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = root.join("name.sam");
+    let mut sam = format!("{HEADER}{A1}{A2}");
+    for (i, (f, r, n)) in [(11, 17, 10), (11, 13, 20), (31, 11, 10)]
+        .into_iter()
+        .enumerate()
+    {
+        sam.push_str(&format!("b{i}\t99\tchr1\t{f}\t60\t{n}M\t=\t{r}\t0\t*\t*\tCB:Z:B{i}\nb{i}\t147\tchr1\t{r}\t60\t10M\t=\t{f}\t0\t*\t*\tCB:Z:B{i}\n"));
+    }
+    fs::write(&source, sam).unwrap();
+    fixmate::run(FixmateArgs {
+        input: source,
+        output: root.join("fixed.bam"),
+        remove_unpaired: false,
+        add_mc_ms: true,
+        recompute_cigar: false,
+        threads: 1,
+        uncompressed: false,
+        no_pg: true,
+        reference: None,
+        assume_query_grouped: false,
+    })
+    .unwrap();
+    for (geometry, count) in [("disjoint", 1), ("ordered", 2), ("containment", 3)] {
+        let mut rows = Vec::new();
+        for input in ["name.sam", "fixed.bam"] {
+            let file = format!("{geometry}-{input}.tsv");
+            success(convert(
+                root,
+                &[
+                    "--input",
+                    input,
+                    "--output",
+                    &file,
+                    "--pair-geometry",
+                    geometry,
+                ],
+            ));
+            rows.push(fs::read_to_string(root.join(file)).unwrap());
+        }
+        assert_eq!(rows[0], rows[1]);
+        assert_eq!(rows[0].lines().count(), count, "{geometry}");
+    }
+}
