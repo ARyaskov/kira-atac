@@ -77,7 +77,7 @@ def run_cli(binary, root, observations, columns, exposure, options=()):
     result = root / "result.tsv"
     subprocess.run(
         [
-            binary, "differential", "--input", inputs, "--metadata", samples,
+            binary, "differential", "--allow-legacy", "--input", inputs, "--metadata", samples,
             "--contrast", "condition,treated,control", "--method", "negative-binomial",
             "--exposure-column", "exposure", "--out", result, *options,
         ],

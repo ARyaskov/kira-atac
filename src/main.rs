@@ -16,6 +16,7 @@ use kira_atac::{
     multi_sample,
     normalization::{self, LsiOptions, TfidfMethod, TfidfOptions, TfidfParameters},
     peaks::{self, PeakOptions},
+    provenance::Deduplication,
     pseudobulk::{self, Metadata},
     qc::{self, QcOptions, TssIndex, TssOptions},
     reference::{self, Identity},
@@ -151,7 +152,7 @@ enum Command {
         #[arg(long, default_value_t = 0)]
         max_gap: u64,
     },
-    /// Call enriched fixed-width insertion windows from a KATAC cache.
+    /// Call enriched insertion windows using global or local background.
     CallPeaks {
         #[command(flatten)]
         design: peaks::PeakDesign,
@@ -308,6 +309,9 @@ enum Command {
     },
     /// Concatenate same-reference matrices with sample-scoped cell identities.
     MergeMatrices {
+        /// Accept unverified count units and reference for legacy bundles.
+        #[arg(long)]
+        allow_legacy: bool,
         /// Input identified as sample=path. Repeat for each distinct sample.
         #[arg(long, required = true)]
         input: Vec<String>,
@@ -316,6 +320,9 @@ enum Command {
     },
     /// Sum raw counts by independent sample and optional metadata strata.
     Pseudobulk {
+        /// Accept unverified count units and reference for legacy bundles.
+        #[arg(long)]
+        allow_legacy: bool,
         #[arg(long)]
         input: PathBuf,
         #[arg(long)]
@@ -327,8 +334,11 @@ enum Command {
         #[arg(long, default_value_t = 1)]
         min_cells: usize,
     },
-    /// Compare two conditions using one pseudobulk column per independent sample.
+    /// Compare conditions in a pseudobulk stratum with a sample-level design.
     Differential {
+        /// Accept unverified count units and reference for legacy bundles.
+        #[arg(long)]
+        allow_legacy: bool,
         #[command(flatten)]
         design: differential::DifferentialDesign,
         #[arg(long)]
@@ -349,6 +359,9 @@ enum Command {
     },
     /// Construct a sparse features-by-cells matrix from a KATAC cache.
     Matrix {
+        /// Declare whether duplicate fragment rows were collapsed upstream.
+        #[arg(long, value_enum, default_value = "unknown")]
+        deduplication: Deduplication,
         #[arg(long)]
         contig_aliases: Option<PathBuf>,
         #[arg(long)]
@@ -374,6 +387,8 @@ enum Command {
 
 #[derive(Args)]
 struct RunFiles {
+    #[arg(long, value_enum, default_value = "unknown")]
+    deduplication: Deduplication,
     #[arg(long)]
     contig_aliases: Option<PathBuf>,
     #[command(flatten)]
@@ -859,6 +874,7 @@ fn run_workflow(options: RunFiles) -> Result<()> {
                 weight_by_support: false,
             },
         )?;
+        let counts = counts.with_source(&cache, Some(&sizes), options.deduplication)?;
         counts.write_mex(&root.join("matrix"))?;
         if options.tfidf {
             let normalized = normalization::tfidf(&counts, &TfidfOptions::default())?;
@@ -879,6 +895,26 @@ fn run_workflow(options: RunFiles) -> Result<()> {
         }
         Ok(())
     })
+}
+
+fn require_counts(
+    matrix: &matrix::AccessibilityMatrix,
+    grouped: bool,
+    allow_legacy: bool,
+) -> Result<()> {
+    match matrix.provenance() {
+        Some(p) if p.pseudobulk != grouped => Err(invalid(
+            "matrix column type is incompatible with this analysis",
+        )),
+        Some(p) if p.reference.is_some() => Ok(()),
+        _ if allow_legacy => {
+            eprintln!("warning: unverified legacy count provenance");
+            Ok(())
+        }
+        _ => Err(invalid(
+            "missing ATAC count provenance. Use --allow-legacy only after checking source units and assembly",
+        )),
+    }
 }
 
 fn run(command: Command) -> Result<()> {
@@ -1433,6 +1469,7 @@ fn run(command: Command) -> Result<()> {
             })?;
         }
         Command::MergeMatrices {
+            allow_legacy,
             input: matrices,
             out,
         } => {
@@ -1441,7 +1478,9 @@ fn run(command: Command) -> Result<()> {
                 let (sample, path) = matrix
                     .split_once('=')
                     .ok_or_else(|| invalid("each matrix input must be sample=path"))?;
-                sources.push((sample, normalization::read_mex(Path::new(path))?));
+                let matrix = normalization::read_mex(Path::new(path))?;
+                require_counts(&matrix, false, allow_legacy)?;
+                sources.push((sample, matrix));
             }
             let merged =
                 multi_sample::merge(sources.iter().map(|(sample, matrix)| (*sample, matrix)))?;
@@ -1453,6 +1492,7 @@ fn run(command: Command) -> Result<()> {
             })?;
         }
         Command::Pseudobulk {
+            allow_legacy,
             input: path,
             metadata,
             group_by,
@@ -1460,6 +1500,7 @@ fn run(command: Command) -> Result<()> {
             min_cells,
         } => {
             let matrix = normalization::read_mex(&path)?;
+            require_counts(&matrix, false, allow_legacy)?;
             let metadata = Metadata::read(input(&metadata)?, "barcode")?;
             let result = pseudobulk::aggregate(&matrix, &metadata, &group_by, min_cells)?;
             write_directory(&out, |directory| {
@@ -1470,6 +1511,7 @@ fn run(command: Command) -> Result<()> {
             })?;
         }
         Command::Differential {
+            allow_legacy,
             design,
             input: path,
             metadata,
@@ -1484,6 +1526,20 @@ fn run(command: Command) -> Result<()> {
                 return Err(invalid("design and result paths must differ"));
             }
             let matrix = normalization::read_mex(&path.join("counts"))?;
+            require_counts(&matrix, true, allow_legacy)?;
+            if design.method == differential::DifferentialMethod::NegativeBinomial
+                && matrix.provenance().is_some_and(|p| {
+                    p.weight_by_support
+                        || matches!(
+                            p.counting,
+                            CountingStrategy::Coverage | CountingStrategy::Binary
+                        )
+                })
+            {
+                return Err(invalid(
+                    "negative binomial analysis requires unweighted fragment or insertion counts",
+                ));
+            }
             let groups = Metadata::read(input(&path.join("groups.tsv"))?, "group_id")?;
             let samples = Metadata::read(input(&metadata)?, "sample_id")?;
             output(&out, |writer| {
@@ -1503,6 +1559,7 @@ fn run(command: Command) -> Result<()> {
             })?;
         }
         Command::Matrix {
+            deduplication,
             contig_aliases,
             input: path,
             out,
@@ -1544,6 +1601,7 @@ fn run(command: Command) -> Result<()> {
                     ));
                 }
             };
+            let matrix = matrix.with_source(&cache, sizes.as_deref(), deduplication)?;
             match format {
                 MatrixFormat::Mex => matrix.write_mex(&out)?,
                 MatrixFormat::MatrixMarket => {

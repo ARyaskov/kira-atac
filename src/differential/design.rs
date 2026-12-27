@@ -359,7 +359,7 @@ impl<'a> Comparison<'a> {
             values.extend_from_slice(&matrix.values()[range]);
             offsets.push(indices.len());
         }
-        AccessibilityMatrix::from_csc(
+        let mut subset = AccessibilityMatrix::from_csc(
             matrix.features().to_vec(),
             self.columns
                 .iter()
@@ -368,7 +368,9 @@ impl<'a> Comparison<'a> {
             offsets,
             indices,
             values,
-        )
+        )?;
+        subset.provenance = matrix.provenance().cloned();
+        Ok(subset)
     }
 
     fn permutation(&self, options: &DifferentialOptions, writer: &mut dyn Write) -> Result<()> {

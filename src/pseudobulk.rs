@@ -178,13 +178,17 @@ pub fn aggregate(
     if groups.is_empty() {
         return Err(invalid("no pseudobulk groups meet the minimum cell count"));
     }
-    let counts = AccessibilityMatrix::from_csc(
+    let mut counts = AccessibilityMatrix::from_csc(
         matrix.features().to_vec(),
         group_ids,
         column_offsets,
         row_indices,
         values,
     )?;
+    counts.provenance = matrix.provenance().cloned().map(|mut p| {
+        p.pseudobulk = true;
+        p
+    });
     Ok(GroupedCounts {
         counts,
         grouping_columns,

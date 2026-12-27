@@ -167,6 +167,7 @@ pub struct NormalizedMatrix {
     barcodes: Vec<String>,
     data: Csc<f64>,
     parameters: Option<TfidfParameters>,
+    provenance: Option<crate::provenance::Provenance>,
 }
 
 impl NormalizedMatrix {
@@ -235,7 +236,13 @@ impl NormalizedMatrix {
                         path.join("tfidf_parameters.tsv"),
                     )?))?;
                 }
-                Ok(())
+                crate::provenance::write(
+                    path,
+                    &self.features,
+                    &self.barcodes,
+                    "normalized",
+                    self.provenance.as_ref(),
+                )
             },
         )
     }
@@ -365,6 +372,7 @@ fn apply_tfidf(
             values,
         )?,
         parameters: Some(parameters),
+        provenance: matrix.provenance().cloned(),
     })
 }
 
@@ -431,13 +439,16 @@ fn read_mex_values<T: kira_scio::Scalar>(dir: &Path, field: &str) -> Result<MexD
 /// Read a peak MEX bundle with integer Matrix Market, feature IDs and BED.
 pub fn read_mex(dir: &Path) -> Result<AccessibilityMatrix> {
     let data = read_mex_values::<u64>(dir, "integer")?;
-    AccessibilityMatrix::from_compact(
+    let mut matrix = AccessibilityMatrix::from_compact(
         data.features,
         data.barcodes,
         data.offsets,
         data.rows,
         data.values,
-    )
+    )?;
+    matrix.provenance =
+        crate::provenance::read(dir, matrix.features(), matrix.barcodes(), "raw_counts")?;
+    Ok(matrix)
 }
 
 /// Read a real-valued normalized MEX bundle. Its parameter table is optional.
@@ -458,6 +469,7 @@ pub fn read_normalized_mex(dir: &Path) -> Result<NormalizedMatrix> {
         Err(error) => return Err(error.into()),
     };
     Ok(NormalizedMatrix {
+        provenance: crate::provenance::read(dir, &data.features, &data.barcodes, "normalized")?,
         data: Csc::new(
             data.features.len(),
             data.barcodes.len(),
@@ -962,6 +974,7 @@ mod tests {
                 vec![3., 3., 2., 1.],
             )?,
             parameters: None,
+            provenance: None,
         })
     }
 

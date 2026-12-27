@@ -22,7 +22,8 @@ pub struct Feature {
     pub end: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum CountingStrategy {
     Fragment,
     Insertion,
@@ -110,6 +111,7 @@ pub struct AccessibilityMatrix {
     features: Vec<Feature>,
     barcodes: Vec<String>,
     counts: Csc<u64>,
+    pub(crate) provenance: Option<crate::provenance::Provenance>,
 }
 
 impl PartialEq for AccessibilityMatrix {
@@ -162,7 +164,27 @@ impl AccessibilityMatrix {
             features,
             barcodes,
             counts,
+            provenance: None,
         })
+    }
+
+    pub fn provenance(&self) -> Option<&crate::provenance::Provenance> {
+        self.provenance.as_ref()
+    }
+
+    pub fn with_source(
+        mut self,
+        cache: &crate::cache::Cache,
+        sizes: Option<&[(String, u64)]>,
+        deduplication: crate::provenance::Deduplication,
+    ) -> Result<Self> {
+        let p = self
+            .provenance
+            .as_mut()
+            .ok_or_else(|| Error::Invalid("unknown counting units".into()))?;
+        p.source(cache, sizes)?;
+        p.deduplication = deduplication;
+        Ok(self)
     }
 
     /// Borrow the canonical features-by-cells CSC without widening indices.
@@ -223,7 +245,15 @@ impl AccessibilityMatrix {
             &self.barcodes,
             dir,
             |writer| self.write_matrix_market(writer),
-            |_| Ok(()),
+            |path| {
+                crate::provenance::write(
+                    path,
+                    &self.features,
+                    &self.barcodes,
+                    "raw_counts",
+                    self.provenance(),
+                )
+            },
         )
     }
 }
@@ -644,7 +674,10 @@ impl<'a> Counts<'a> {
             }
             offsets.push(values.len() as u64);
         }
-        AccessibilityMatrix::from_compact(features, barcodes, offsets, rows, values)
+        let mut result =
+            AccessibilityMatrix::from_compact(features, barcodes, offsets, rows, values)?;
+        result.provenance = Some(crate::provenance::Provenance::new(&self.options));
+        Ok(result)
     }
 }
 

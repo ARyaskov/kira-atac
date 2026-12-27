@@ -45,8 +45,7 @@ impl MergedMatrix {
 ///
 /// All inputs must describe the same reference assembly, feature set, and
 /// counting units. The matrix representation can verify feature IDs and
-/// intervals. Assembly identity and count provenance must be checked by the
-/// caller.
+/// intervals, and compares supplied provenance. Legacy inputs lack reference evidence.
 pub fn merge<'a>(
     inputs: impl IntoIterator<Item = (&'a str, &'a AccessibilityMatrix)>,
 ) -> Result<MergedMatrix> {
@@ -69,6 +68,8 @@ pub fn merge<'a>(
         }
     }
 
+    let provenance =
+        crate::provenance::Provenance::combine(inputs.iter().map(|(_, m)| m.provenance()))?;
     let mut features = first.features().to_vec();
     features.sort_unstable_by(|a, b| a.id.cmp(&b.id));
     let feature_ids: HashMap<&str, usize> = features
@@ -116,7 +117,8 @@ pub fn merge<'a>(
         }
     }
 
-    let matrix = AccessibilityMatrix::from_csc(features, barcodes, offsets, rows, counts)?;
+    let mut matrix = AccessibilityMatrix::from_csc(features, barcodes, offsets, rows, counts)?;
+    matrix.provenance = provenance;
     Ok(MergedMatrix {
         matrix,
         origins,
