@@ -926,6 +926,30 @@ fn correlation(x: &[f64], y: &[f64]) -> Option<f64> {
     (xx > 0. && yy > 0.).then(|| (xy / (xx * yy).sqrt()).clamp(-1., 1.))
 }
 
+// Consume one side at a time so the two full transposes never coexist with
+// both solver buffers. A single component already has the required layout.
+fn component_vectors(values: Vec<f64>, k: usize) -> Vec<Vec<f64>> {
+    if k == 1 {
+        return vec![values];
+    }
+    (0..k)
+        .map(|i| values.chunks_exact(k).map(|row| row[i]).collect())
+        .collect()
+}
+
+fn factor_bytes(left: usize, right: usize, k: usize, depth: usize) -> Result<usize> {
+    let left = left as u128;
+    let right = right as u128;
+    let depth = depth as u128;
+    let peak = if k == 1 {
+        left + right + depth
+    } else {
+        (left + 2 * right).max(2 * left + right + depth)
+    };
+    usize::try_from((peak + 3 * k as u128) * size_of::<f64>() as u128)
+        .map_err(|_| Error::Invalid("LSI factor workspace size overflow".into()))
+}
+
 fn factors(
     svd: kira_matrix::TruncatedSvd,
     features: &[Feature],
@@ -946,8 +970,19 @@ fn factors(
             "requested LSI components exceed numerical rank".into(),
         ));
     }
-    let mut embeddings = Vec::with_capacity(k);
-    let mut loadings = Vec::with_capacity(k);
+    let bytes = factor_bytes(
+        svd.left.len(),
+        svd.right.len(),
+        k,
+        if counts.is_some() { barcodes.len() } else { 0 },
+    )?;
+    if bytes > options.memory_limit {
+        return Err(Error::Invalid(
+            "LSI factor conversion exceeds memory limit".into(),
+        ));
+    }
+    let mut loadings = component_vectors(svd.right, k);
+    let mut embeddings = component_vectors(svd.left, k);
     let mut depth_correlations = Vec::new();
     let depth = counts.map(|matrix| {
         matrix
@@ -963,26 +998,23 @@ fn factors(
             .collect::<Vec<_>>()
     });
     for (i, &sigma) in svd.singular_values.iter().enumerate() {
-        let mut loading: Vec<_> = svd.right.chunks_exact(k).map(|row| row[i]).collect();
+        let loading = &mut loadings[i];
         // Resolve the sign ambiguity with the largest absolute loading.
         let sign = loading
             .iter()
             .max_by(|a, b| a.abs().total_cmp(&b.abs()))
             .unwrap()
             .signum();
-        for v in &mut loading {
+        for v in loading {
             *v *= sign;
         }
-        let embedding: Vec<_> = svd
-            .left
-            .chunks_exact(k)
-            .map(|row| row[i] * sigma * sign)
-            .collect();
-        if let Some(depth) = &depth {
-            depth_correlations.push(correlation(&embedding, depth));
+        let embedding = &mut embeddings[i];
+        for v in embedding.iter_mut() {
+            *v = *v * sigma * sign;
         }
-        embeddings.push(embedding);
-        loadings.push(loading);
+        if let Some(depth) = &depth {
+            depth_correlations.push(correlation(embedding, depth));
+        }
     }
     Ok(LsiResult {
         iterations: svd.power_iterations + 1,
@@ -1289,6 +1321,23 @@ mod tests {
             parameters: None,
             provenance: None,
         })
+    }
+
+    #[test]
+    fn factor_conversion_reuses_rank_one_and_budgets_both_orientations() -> Result<()> {
+        let flat = vec![2., 4., -6.];
+        let ptr = flat.as_ptr();
+        let columns = component_vectors(flat, 1);
+        assert_eq!(columns[0].as_ptr(), ptr);
+        assert_eq!(columns[0], [2., 4., -6.]);
+        assert_eq!(
+            component_vectors(vec![2., 3., 4., 5., -6., 7.], 2),
+            [vec![2., 4., -6.], vec![3., 5., 7.]]
+        );
+        assert_eq!(factor_bytes(2, 8, 2, 1)?, 24 * 8);
+        assert_eq!(factor_bytes(8, 2, 2, 4)?, 28 * 8);
+        assert!(factor_bytes(usize::MAX, 1, 2, 0).is_err());
+        Ok(())
     }
 
     #[test]
