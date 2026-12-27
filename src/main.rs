@@ -259,8 +259,16 @@ enum Command {
         #[arg(long, conflicts_with_all = ["method", "scale"])]
         idf: Option<PathBuf>,
     },
-    /// Compute sparse latent semantic indexing from a normalized matrix.
+    /// Compute LSI from normalized MEX or directly from raw counts.
     Lsi {
+        #[arg(long)]
+        counts: bool,
+        #[arg(long, requires = "counts", default_value = "kira")]
+        method: TfidfMethod,
+        #[arg(long, requires = "counts", default_value_t = 10000.0)]
+        scale: f64,
+        #[arg(long)]
+        allow_unconverged: bool,
         #[arg(long)]
         input: PathBuf,
         #[arg(long)]
@@ -271,7 +279,7 @@ enum Command {
         seed: u64,
         #[arg(long, default_value_t = 100)]
         max_iterations: usize,
-        #[arg(long, default_value_t = 1e-6)]
+        #[arg(long, default_value_t = 1e-8)]
         tolerance: f64,
         #[arg(long, default_value_t = 8)]
         oversampling: usize,
@@ -387,7 +395,7 @@ struct RunFiles {
     counting: CountingStrategy,
     #[arg(long)]
     tfidf: bool,
-    #[arg(long, requires = "tfidf")]
+    #[arg(long)]
     lsi_components: Option<usize>,
     #[arg(long)]
     out: PathBuf,
@@ -650,6 +658,23 @@ fn write_lsi(directory: &Path, result: &normalization::LsiResult) -> Result<()> 
     output(&directory.join("singular_values.tsv"), |writer| {
         result.write_singular_values(writer)
     })?;
+    if !result.converged {
+        eprintln!("warning: LSI tolerance not met, publishing approximate factors by request");
+    }
+    if !result.depth_correlations.is_empty() {
+        output(&directory.join("depth_correlations.tsv"), |writer| {
+            writeln!(writer, "component\tpearson_count_depth")?;
+            for (i, r) in result.depth_correlations.iter().enumerate() {
+                writeln!(
+                    writer,
+                    "{}\t{}",
+                    i + 1,
+                    r.map_or_else(|| "NA".into(), |v| v.to_string())
+                )?;
+            }
+            Ok(())
+        })?;
+    }
     output(&directory.join("diagnostics.tsv"), |writer| {
         result.write_diagnostics(writer)
     })
@@ -741,18 +766,19 @@ fn run_workflow(options: RunFiles) -> Result<()> {
         if options.tfidf {
             let normalized = normalization::tfidf(&counts, &TfidfOptions::default())?;
             normalized.write_mex(&root.join("normalized"))?;
-            if let Some(components) = options.lsi_components {
-                let result = normalization::lsi(
-                    &normalized,
-                    &LsiOptions {
-                        components,
-                        ..LsiOptions::default()
-                    },
-                )?;
-                let lsi_dir = root.join("lsi");
-                fs::create_dir(&lsi_dir)?;
-                write_lsi(&lsi_dir, &result)?;
-            }
+        }
+        if let Some(components) = options.lsi_components {
+            let result = normalization::lsi_counts(
+                &counts,
+                &TfidfOptions::default(),
+                &LsiOptions {
+                    components,
+                    ..Default::default()
+                },
+            )?;
+            let lsi_dir = root.join("lsi");
+            fs::create_dir(&lsi_dir)?;
+            write_lsi(&lsi_dir, &result)?;
         }
         Ok(())
     })
@@ -1210,6 +1236,10 @@ fn run(command: Command) -> Result<()> {
             normalized.write_mex(&out)?;
         }
         Command::Lsi {
+            counts,
+            method,
+            scale,
+            allow_unconverged,
             input: path,
             out,
             components,
@@ -1219,18 +1249,24 @@ fn run(command: Command) -> Result<()> {
             oversampling,
             memory_limit,
         } => {
-            let matrix = normalization::read_normalized_mex(&path)?;
-            let result = normalization::lsi(
-                &matrix,
-                &LsiOptions {
-                    components,
-                    seed,
-                    max_iterations,
-                    tolerance,
-                    oversampling,
-                    memory_limit,
-                },
-            )?;
+            let options = LsiOptions {
+                components,
+                seed,
+                max_iterations,
+                tolerance,
+                oversampling,
+                memory_limit,
+                allow_unconverged,
+            };
+            let result = if counts {
+                normalization::lsi_counts(
+                    &normalization::read_mex(&path)?,
+                    &TfidfOptions { method, scale },
+                    &options,
+                )?
+            } else {
+                normalization::lsi(&normalization::read_normalized_mex(&path)?, &options)?
+            };
             write_directory(&out, |directory| write_lsi(directory, &result))?;
         }
         Command::MotifEnrichment {

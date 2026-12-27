@@ -480,13 +480,15 @@ pub struct LsiOptions {
     pub oversampling: usize,
     /// Budget for numerical workspace and output vectors in bytes.
     pub memory_limit: usize,
+    pub allow_unconverged: bool,
 }
 
 impl Default for LsiOptions {
     fn default() -> Self {
         Self {
             components: 30,
-            seed: 42,
+            seed: 0,
+            allow_unconverged: false,
             max_iterations: 100,
             tolerance: 1.0e-8,
             oversampling: 8,
@@ -498,6 +500,10 @@ impl Default for LsiOptions {
 #[derive(Debug)]
 pub struct LsiResult {
     pub iterations: usize,
+    pub orthogonality_error: f64,
+    pub seed: u64,
+    pub tolerance: f64,
+    pub depth_correlations: Vec<Option<f64>>,
     pub converged: bool,
     pub max_relative_residual: f64,
     pub singular_values: Vec<f64>,
@@ -542,11 +548,19 @@ impl LsiResult {
     }
 
     pub fn write_diagnostics(&self, mut writer: impl Write) -> Result<()> {
-        writeln!(writer, "iterations\tconverged\tmax_relative_residual")?;
         writeln!(
             writer,
-            "{}\t{}\t{:e}",
-            self.iterations, self.converged, self.max_relative_residual
+            "iterations\tconverged\tmax_relative_residual\torthogonality_error\tseed\ttolerance"
+        )?;
+        writeln!(
+            writer,
+            "{}\t{}\t{:e}\t{:e}\t{}\t{:e}",
+            self.iterations,
+            self.converged,
+            self.max_relative_residual,
+            self.orthogonality_error,
+            self.seed,
+            self.tolerance
         )?;
         writer.flush()?;
         Ok(())
@@ -575,298 +589,141 @@ fn write_lsi_vectors(
     Ok(())
 }
 
-fn dot(x: &[f64], y: &[f64]) -> f64 {
-    x.iter().zip(y).map(|(x, y)| x * y).sum()
-}
-
-fn norm(x: &[f64]) -> f64 {
-    dot(x, x).sqrt()
-}
-
-fn axpy(y: &mut [f64], x: &[f64], weight: f64) {
-    for (output, input) in y.iter_mut().zip(x) {
-        *output += weight * input;
+fn solver(options: &LsiOptions) -> Result<kira_matrix::SvdOptions> {
+    let powers = options
+        .max_iterations
+        .checked_sub(1)
+        .ok_or_else(|| Error::Invalid("LSI requires a positive iteration budget".into()))?;
+    if !(0.0..1.0).contains(&options.tolerance) || options.tolerance == 0.0 {
+        return Err(Error::Invalid(
+            "LSI tolerance must be between zero and one".into(),
+        ));
     }
+    Ok(kira_matrix::SvdOptions {
+        rank: options.components,
+        seed: options.seed,
+        oversampling: options.oversampling,
+        tolerance: options.tolerance,
+        memory_bytes: options.memory_limit,
+        power_iterations: 0,
+        max_power_iterations: Some(powers),
+        allow_unconverged: options.allow_unconverged,
+        ..Default::default()
+    })
 }
 
-/// Twice-reorthogonalized modified Gram-Schmidt. Compact away dependent columns.
-fn orthonormalize(columns: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
-    let mut basis: Vec<Vec<f64>> = Vec::with_capacity(columns.len());
-    for mut column in columns {
-        let before = norm(&column);
-        for _ in 0..2 {
-            for direction in &basis {
-                let projection = dot(&column, direction);
-                axpy(&mut column, direction, -projection);
-            }
-        }
-        let magnitude = norm(&column);
-        if magnitude > 1.0e-12 * before && magnitude.is_finite() {
-            for value in &mut column {
-                *value /= magnitude;
-            }
-            basis.push(column);
-        }
+fn correlation(x: &[f64], y: &[f64]) -> Option<f64> {
+    let mx = x.iter().sum::<f64>() / x.len() as f64;
+    let my = y.iter().sum::<f64>() / y.len() as f64;
+    let (mut xy, mut xx, mut yy) = (0., 0., 0.);
+    for (&a, &b) in x.iter().zip(y) {
+        xy += (a - mx) * (b - my);
+        xx += (a - mx).powi(2);
+        yy += (b - my).powi(2);
     }
-    basis
+    (xx > 0. && yy > 0.).then(|| (xy / (xx * yy).sqrt()).clamp(-1., 1.))
 }
 
-/// SplitMix64 gives a fixed deterministic starting block without a runtime dependency.
-fn random_coordinate(state: &mut u64) -> f64 {
-    *state = state.wrapping_add(0x9e3779b97f4a7c15);
-    let mut mixed = *state;
-    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d049bb133111eb);
-    let bits = (mixed ^ (mixed >> 31)) >> 11;
-    bits as f64 * (1.0 / (1_u64 << 52) as f64) - 1.0
-}
-
-struct SparseOperator<'a> {
-    matrix: &'a NormalizedMatrix,
-    scale: f64,
-}
-
-impl SparseOperator<'_> {
-    fn multiply(&self, x: &[f64]) -> Vec<f64> {
-        let mut y = vec![0.0; self.matrix.features.len()];
-        for (column, boundaries) in self.matrix.column_offsets().windows(2).enumerate() {
-            for entry in boundaries[0]..boundaries[1] {
-                y[self.matrix.row_indices()[entry]] +=
-                    x[column] * (self.matrix.values()[entry] / self.scale);
-            }
-        }
-        y
-    }
-
-    fn transpose_multiply(&self, x: &[f64]) -> Vec<f64> {
-        self.matrix
-            .column_offsets()
-            .windows(2)
-            .map(|boundaries| {
-                (boundaries[0]..boundaries[1])
-                    .map(|entry| {
-                        x[self.matrix.row_indices()[entry]]
-                            * (self.matrix.values()[entry] / self.scale)
-                    })
-                    .sum()
-            })
-            .collect()
-    }
-}
-
-/// Diagonalize only the small projected Gram matrix with cyclic Jacobi sweeps.
-fn projected_vectors(columns: &[Vec<f64>]) -> Result<Vec<Vec<f64>>> {
-    let size = columns.len();
-    let mut gram = vec![vec![0.0; size]; size];
-    for i in 0..size {
-        for j in i..size {
-            let value = dot(&columns[i], &columns[j]);
-            gram[i][j] = value;
-            gram[j][i] = value;
-        }
-    }
-    let mut vectors = vec![vec![0.0; size]; size];
-    for (i, vector) in vectors.iter_mut().enumerate() {
-        vector[i] = 1.0;
-    }
-    let threshold = (0..size).map(|i| gram[i][i]).fold(0.0, f64::max) * (8.0 * f64::EPSILON);
-    for _ in 0..64 {
-        let mut rotated = false;
-        for p in 0..size {
-            for q in p + 1..size {
-                let off = gram[p][q];
-                if off.abs() <= threshold {
-                    continue;
-                }
-                rotated = true;
-                let tau = (gram[q][q] - gram[p][p]) / (2.0 * off);
-                let tangent = tau.signum() / (tau.abs() + tau.hypot(1.0));
-                let cosine = 1.0 / tangent.hypot(1.0);
-                let sine = tangent * cosine;
-                gram[p][p] -= tangent * off;
-                gram[q][q] += tangent * off;
-                gram[p][q] = 0.0;
-                gram[q][p] = 0.0;
-                for k in 0..size {
-                    if k != p && k != q {
-                        let left = cosine * gram[p][k] - sine * gram[q][k];
-                        let right = sine * gram[p][k] + cosine * gram[q][k];
-                        gram[p][k] = left;
-                        gram[k][p] = left;
-                        gram[q][k] = right;
-                        gram[k][q] = right;
-                    }
-                    let left = cosine * vectors[p][k] - sine * vectors[q][k];
-                    let right = sine * vectors[p][k] + cosine * vectors[q][k];
-                    vectors[p][k] = left;
-                    vectors[q][k] = right;
-                }
-            }
-        }
-        if !rotated {
-            let mut ranked: Vec<_> = vectors.into_iter().enumerate().collect();
-            ranked.sort_by(|(i, _), (j, _)| gram[*j][*j].total_cmp(&gram[*i][*i]));
-            return Ok(ranked.into_iter().map(|(_, vector)| vector).collect());
-        }
-    }
-    Err(Error::Invalid(
-        "projected LSI eigensolver did not converge".into(),
-    ))
-}
-
-fn combine(columns: &[Vec<f64>], weights: &[f64]) -> Vec<f64> {
-    let mut combined = vec![0.0; columns[0].len()];
-    for (column, &weight) in columns.iter().zip(weights) {
-        axpy(&mut combined, column, weight);
-    }
-    combined
-}
-
-fn workspace_bytes(
-    features: usize,
-    cells: usize,
-    block: usize,
-    components: usize,
-) -> Option<usize> {
-    let dimension = features.checked_add(cells)?;
-    let vector_units = block
-        .checked_mul(2)?
-        .checked_add(components.checked_mul(2)?)?;
-    let projected = block.checked_mul(block)?.checked_mul(4)?;
-    dimension
-        .checked_mul(vector_units)?
-        .checked_add(projected)?
-        .checked_mul(size_of::<f64>())
-}
-
-/// Compute an uncentered truncated SVD with deterministic block subspace
-/// iteration. Sparse multiplication alternates with reorthogonalization.
-/// Only the small projected system is diagonalized as a dense matrix.
-pub fn lsi(matrix: &NormalizedMatrix, options: &LsiOptions) -> Result<LsiResult> {
-    let cells = matrix.barcodes.len();
-    let features = matrix.features.len();
-    let rank_bound = cells.min(features);
+fn factors(
+    svd: kira_matrix::TruncatedSvd,
+    features: &[Feature],
+    barcodes: &[String],
+    options: &LsiOptions,
+    counts: Option<&AccessibilityMatrix>,
+) -> Result<LsiResult> {
     let k = options.components;
-    if k == 0
-        || k > rank_bound
-        || options.max_iterations == 0
-        || !options.tolerance.is_finite()
-        || !(0.0..1.0).contains(&options.tolerance)
-        || options.tolerance == 0.0
+    let floor = svd.singular_values[0] * f64::EPSILON * features.len().max(barcodes.len()) as f64;
+    if svd
+        .singular_values
+        .iter()
+        .any(|&v| !v.is_finite() || v <= floor)
     {
         return Err(Error::Invalid(
-            "invalid LSI component count, iteration limit or tolerance".into(),
+            "requested LSI components exceed numerical rank".into(),
         ));
     }
-    let block = k.saturating_add(options.oversampling).min(rank_bound);
-    if workspace_bytes(features, cells, block, k).is_none_or(|bytes| bytes > options.memory_limit) {
-        return Err(Error::Invalid(
-            "LSI numerical workspace exceeds configured memory limit".into(),
-        ));
-    }
-    let scale = matrix.values().iter().copied().fold(0.0, f64::max);
-    if scale == 0.0 {
-        return Err(Error::Invalid("LSI requires a nonzero matrix".into()));
-    }
-    let operator = SparseOperator { matrix, scale };
-    let mut state = options.seed;
-    let mut basis = orthonormalize(
-        (0..block)
-            .map(|_| (0..cells).map(|_| random_coordinate(&mut state)).collect())
-            .collect(),
-    );
-    let mut result = LsiResult {
-        iterations: 0,
-        converged: false,
-        max_relative_residual: f64::INFINITY,
-        singular_values: Vec::with_capacity(k),
-        relative_residuals: Vec::with_capacity(k),
-        barcodes: matrix.barcodes.clone(),
-        feature_ids: matrix
-            .features
+    let mut embeddings = Vec::with_capacity(k);
+    let mut loadings = Vec::with_capacity(k);
+    let mut depth_correlations = Vec::new();
+    let depth = counts.map(|matrix| {
+        matrix
+            .view()
+            .indptr()
+            .windows(2)
+            .map(|pair| {
+                matrix.values()[pair[0] as usize..pair[1] as usize]
+                    .iter()
+                    .map(|&v| v as f64)
+                    .sum::<f64>()
+            })
+            .collect::<Vec<_>>()
+    });
+    for (i, &sigma) in svd.singular_values.iter().enumerate() {
+        let mut loading: Vec<_> = svd.right.chunks_exact(k).map(|row| row[i]).collect();
+        // Resolve the sign ambiguity with the largest absolute loading.
+        let sign = loading
             .iter()
-            .map(|feature| feature.id.clone())
-            .collect(),
-        embeddings: Vec::with_capacity(k),
-        loadings: Vec::with_capacity(k),
-    };
-
-    for iteration in 1..=options.max_iterations {
-        let images: Vec<_> = basis
-            .iter()
-            .map(|column| operator.multiply(column))
+            .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+            .unwrap()
+            .signum();
+        for v in &mut loading {
+            *v *= sign;
+        }
+        let embedding: Vec<_> = svd
+            .left
+            .chunks_exact(k)
+            .map(|row| row[i] * sigma * sign)
             .collect();
-        if images.len() < k {
-            return Err(Error::Invalid(
-                "requested LSI component count exceeds estimated rank".into(),
-            ));
+        if let Some(depth) = &depth {
+            depth_correlations.push(correlation(&embedding, depth));
         }
-        let rotations = projected_vectors(&images)?;
-        result.iterations = iteration;
-        result.singular_values.clear();
-        result.relative_residuals.clear();
-        result.embeddings.clear();
-        result.loadings.clear();
-        for rotation in rotations.iter().take(k) {
-            let mut right = combine(&basis, rotation);
-            let mut left = combine(&images, rotation);
-            let projected_sigma = norm(&left);
-            let previous = result.singular_values.first().copied().unwrap_or(0.0) / scale;
-            if projected_sigma <= f64::EPSILON * previous.max(f64::MIN_POSITIVE)
-                || projected_sigma == 0.0
-            {
-                return Err(Error::Invalid(
-                    "requested LSI component count exceeds numerical rank".into(),
-                ));
-            }
-            let sigma = projected_sigma * scale;
-            if !sigma.is_finite() || sigma == 0.0 {
-                return Err(Error::Invalid(
-                    "LSI singular value is outside floating-point range".into(),
-                ));
-            }
-            for value in &mut left {
-                *value /= projected_sigma;
-            }
-            let mut residual = operator.transpose_multiply(&left);
-            axpy(&mut residual, &right, -projected_sigma);
-            let error = norm(&residual) / projected_sigma;
-
-            let pivot = left
-                .iter()
-                .max_by(|a, b| a.abs().total_cmp(&b.abs()))
-                .copied()
-                .unwrap_or(0.0);
-            let sign = if pivot < 0.0 { -1.0 } else { 1.0 };
-            for value in &mut right {
-                *value *= sign * sigma;
-            }
-            for value in &mut left {
-                *value *= sign;
-            }
-            result.singular_values.push(sigma);
-            result.relative_residuals.push(error);
-            result.embeddings.push(right);
-            result.loadings.push(left);
-        }
-        result.max_relative_residual = result
-            .relative_residuals
-            .iter()
-            .copied()
-            .fold(0.0, f64::max);
-        result.converged = result.max_relative_residual <= options.tolerance;
-        if result.converged || iteration == options.max_iterations {
-            return Ok(result);
-        }
-        let left_basis = orthonormalize(images);
-        basis = orthonormalize(
-            left_basis
-                .iter()
-                .map(|column| operator.transpose_multiply(column))
-                .collect(),
-        );
+        embeddings.push(embedding);
+        loadings.push(loading);
     }
-    unreachable!("validated positive iteration limit");
+    Ok(LsiResult {
+        iterations: svd.power_iterations + 1,
+        converged: svd.converged,
+        max_relative_residual: svd.relative_residuals.iter().copied().fold(0., f64::max),
+        orthogonality_error: svd.orthogonality_error,
+        seed: options.seed,
+        tolerance: options.tolerance,
+        singular_values: svd.singular_values,
+        relative_residuals: svd.relative_residuals,
+        barcodes: barcodes.to_vec(),
+        feature_ids: features.iter().map(|f| f.id.clone()).collect(),
+        embeddings,
+        loadings,
+        depth_correlations,
+    })
+}
+
+/// Decompose a previously normalized feature-by-cell matrix without centering.
+pub fn lsi(matrix: &NormalizedMatrix, options: &LsiOptions) -> Result<LsiResult> {
+    let svd = kira_matrix::truncated_svd(&matrix.view().transpose(), solver(options)?)
+        .map_err(numeric_error)?;
+    factors(svd, matrix.features(), matrix.barcodes(), options, None)
+}
+
+/// Fit TF-IDF and apply it lazily during the factorization.
+pub fn lsi_counts(
+    matrix: &AccessibilityMatrix,
+    normalization: &TfidfOptions,
+    options: &LsiOptions,
+) -> Result<LsiResult> {
+    let svd = kira_matrix::lsi(
+        matrix.view().transpose(),
+        normalization.scale,
+        normalization.method.into(),
+        solver(options)?,
+    )
+    .map_err(numeric_error)?;
+    factors(
+        svd,
+        matrix.features(),
+        matrix.barcodes(),
+        options,
+        Some(matrix),
+    )
 }
 
 #[cfg(test)]
@@ -1056,6 +913,40 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn lazy_lsi_matches_materialized_for_all_profiles() -> Result<()> {
+        let counts = example()?;
+        let options = LsiOptions {
+            components: 2,
+            ..Default::default()
+        };
+        for method in [
+            TfidfMethod::Native,
+            TfidfMethod::Signac1,
+            TfidfMethod::Signac2,
+            TfidfMethod::Signac3,
+            TfidfMethod::Signac4,
+        ] {
+            let settings = TfidfOptions {
+                method,
+                ..Default::default()
+            };
+            let lazy = lsi_counts(&counts, &settings, &options)?;
+            let explicit = lsi(&tfidf(&counts, &settings)?, &options)?;
+            assert!(lazy.converged && lazy.orthogonality_error < options.tolerance);
+            assert_eq!(lazy.depth_correlations.len(), 2);
+            for (a, b) in lazy
+                .embeddings()
+                .iter()
+                .flatten()
+                .zip(explicit.embeddings().iter().flatten())
+            {
+                close(*a, *b, 1e-8);
+            }
+        }
+        Ok(())
+    }
+
     fn analytic_lsi_matrix() -> Result<NormalizedMatrix> {
         let integer = example()?;
         // [[3, 3, 0], [0, 0, 2], [0, 0, 1]] has singular values sqrt(18), sqrt(5), 0.
@@ -1114,7 +1005,14 @@ mod tests {
             max_iterations: 1,
             ..LsiOptions::default()
         };
-        let result = lsi(&matrix, &early)?;
+        assert!(lsi(&matrix, &early).is_err());
+        let result = lsi(
+            &matrix,
+            &LsiOptions {
+                allow_unconverged: true,
+                ..early
+            },
+        )?;
         assert!(!result.converged);
         assert_eq!(result.iterations, 1);
         assert!(result.max_relative_residual > early.tolerance);
