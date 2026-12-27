@@ -112,3 +112,20 @@ evaluation territory.
 Base Jaccard was 0.740 for tested bins and 0.687 for refined intervals.
 The split measures reproducibility across cells from one donor and
 library. Biological replicate agreement remains to be established.
+
+## Weighted background regression
+
+`scripts/check_peak_calibration.py target/debug/kira-atac` generates a
+fixed-seed set of 80 null and 20 planted-signal contigs with five bins
+each. The center has 20 times as much baseline exposure per base as
+its neighbors. The fixture uses perfectly dependent endpoint positions
+to exercise the Bonferroni combination. The check evaluates every
+reported p-value against an exact binomial tail calculated independently
+and recomputes BY with all 500 prespecified bins.
+
+The uniform model called 80 null and 20 planted peaks at q <= 0.05.
+The externally weighted model called zero null and 20 planted peaks.
+All reported p-value bounds and adjusted q-values passed the numerical
+checks. These results apply to the simulated null, with known weights
+and strong planted effects. They do not estimate the biological error
+rate of any particular bias track or peak caller.
