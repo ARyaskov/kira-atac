@@ -49,16 +49,21 @@ def regions(path, sequence_json):
 def count_cut_sites(path, chrom, features):
     starts = [row[0] for row in features]
     counts = Counter()
+    excess = Counter()
     with gzip.open(path, "rt") as fragments:
         for record in fragments:
             if not record.startswith(chrom + "\t"):
                 continue
-            _, left, right, *_ = record.split("\t")
+            _, left, right, _, support, *_ = record.split("\t")
+            extra = int(support) - 1
+            if extra < 0:
+                raise ValueError("fragment support must be positive")
             for cut in [int(left), int(right) - 1]:
                 i = bisect_right(starts, cut) - 1
                 if i >= 0 and cut < features[i][1]:
                     counts[i] += 1
-    return counts
+                    excess[i] += extra
+    return counts, excess
 
 
 def exact_tail(strata, occurrences, selected):
@@ -80,7 +85,7 @@ def read_result(path):
 def verify(args, root):
     reference = json.loads(args.reference.read_bytes())
     features = regions(args.peaks, reference)
-    cuts = count_cut_sites(args.fragments, reference["chrom"], features)
+    cuts, excess = count_cut_sites(args.fragments, reference["chrom"], features)
     all_ids = range(len(features))
     gc = [(bases.count("G") + bases.count("C")) / len(bases) for _, _, bases in features]
     strata, selected = defaultdict(list), set()
@@ -92,9 +97,27 @@ def verify(args, root):
     for (gc_bin, _, _), members in sorted(strata.items()):
         if gc_bin >= 5 and len(members) > 1:
             selected.update(rng.sample(members, max(1, len(members) // 3)))
+    if args.excess_support:
+        # Choose the upper quartile by extra supporting pairs per observed cut.
+        # The test panel and the matched strata are unchanged.
+        from fractions import Fraction
+        ratios = {i: Fraction(excess[i], cuts[i]) for i in all_ids if cuts[i]}
+        if not ratios:
+            raise ValueError("no observed insertions")
+        threshold = sorted(ratios.values())[3 * len(ratios) // 4]
+        selected = {i for i, ratio in ratios.items() if ratio >= threshold}
+        if threshold <= 0 or len(selected) == len(features):
+            raise ValueError("no variation in measured excess support")
+        print(f"Support threshold {threshold}, total cuts {sum(cuts.values())}, extra {sum(excess.values())}")
+        # Exclude entire strata without an eligible control from both tests.
+        excluded = {i for members in strata.values() if set(members) <= selected for i in members}
+        print(f"Excluded {len(excluded)} peaks from strata with no controls")
+        selected -= excluded
+        all_ids = [i for i in all_ids if i not in excluded]
+        strata = {key: ids for key, ids in strata.items() if not excluded.intersection(ids)}
     if len(selected) < 10:
         raise ValueError("insufficient selected real peaks for the predeclared design")
-    occurrences = {motif: {i for i, (_, _, dna) in enumerate(features) if re.search(expr, dna)}
+    occurrences = {motif: {i for i, (_, _, dna) in enumerate(features) if i in all_ids and re.search(expr, dna)}
                    for motif, expr in PANEL.items()}
     (root / "background").write_text("".join(f"{i}\n" for i in all_ids))
     (root / "selected").write_text("".join(f"{i}\n" for i in sorted(selected)))
@@ -103,7 +126,7 @@ def verify(args, root):
         f"{i}\t{m}\n" for m, members in occurrences.items() for i in sorted(members)))
     (root / "covariates").write_text("peak_id\tgc\twidth\taccessibility\tmappability\tpromoter\n"
         + "".join(f"{i}\t{gc[i]}\t{right-left}\t{cuts[i]}\t1\t0\n"
-                  for i, (left, right, _) in enumerate(features)))
+                  for i, (left, right, _) in enumerate(features) if i in all_ids))
     command = [args.binary.resolve(), "motif-enrichment", "--background", "background",
                "--selected", "selected", "--occurrences", "occurrences", "--motif-universe", "panel"]
     subprocess.run([*command, "--out", "classic.tsv"], cwd=root, check=True)
@@ -115,7 +138,7 @@ def verify(args, root):
     report = {}
     for motif, members in occurrences.items():
         hits = len(members & selected)
-        fisher = float(hypergeom.sf(hits - 1, len(features), len(members), len(selected)))
+        fisher = float(hypergeom.sf(hits - 1, len(all_ids), len(members), len(selected)))
         conditional = exact_tail(strata, members, selected)
         observed = float(matched[motif]["p_value"])
         assert isclose(float(classic[motif]["p_value"]), fisher, rel_tol=2e-8, abs_tol=1e-12)
@@ -126,7 +149,7 @@ def verify(args, root):
     assert matched["absent_control"]["q_value"] == "1"
     print(json.dumps({"reference": reference["genome"],
                       "region": [reference["chrom"], reference["start"], reference["end"]],
-                      "features": len(features), "selected": len(selected),
+                      "features": len(all_ids), "selected": len(selected),
                       "motifs": report}, indent=2))
     print((root / "balance.tsv").read_text(), end="")
 
@@ -135,6 +158,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("binary", "fragments", "peaks", "reference"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--excess-support", action="store_true", help="Select by observed duplicate support")
     parser.add_argument("--permutations", type=int, default=19999)
     args = parser.parse_args()
     if args.permutations < 1:
