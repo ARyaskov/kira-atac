@@ -145,3 +145,15 @@ The reference environment used Python 3.14.4, SnapATAC2 2.10.0, MACS3
 3.0.5, hmmlearn 0.3.3, anndata 0.14.0, SciPy 1.18.1 and NumPy 2.5.5.
 MACS3 and hmmlearn were built from source in the temporary Python environment.
 [SnapATAC2 import and matrix API](https://snapatac2.scverse.org/api/_autosummary/snapatac2.pp.make_peak_matrix.html)
+
+## Streaming validation at 100 million rows
+
+`python3 scripts/check_stream_scale.py target/debug/kira-atac` streams
+100,000,000 TSV rows into `validate --input -`. It checks the exact
+result and reports elapsed wall time and child peak RSS. The block has
+32,768 coordinates and 512 repeating barcodes. A macOS arm64 development
+build at 41462e7 processed the stream in 163.11 seconds (613,096 rows/s)
+with a measured peak RSS of 12,222,464 bytes. A 100,003-row run with
+a partial block reported 12,337,152 bytes. Startup, scheduling and pipe
+overhead are included. These figures cover parsing and validation only.
+They give no bound for sorting, matrix construction, or LSI.
