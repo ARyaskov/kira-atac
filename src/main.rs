@@ -1,3 +1,4 @@
+mod limits;
 mod publication;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use flate2::{Compression, write::GzEncoder};
@@ -36,6 +37,8 @@ use std::{
     about = "Process ATAC-seq fragments and chromatin accessibility data"
 )]
 struct Cli {
+    #[command(flatten)]
+    limits: limits::ResourceLimits,
     #[command(subcommand)]
     command: Command,
 }
@@ -1092,7 +1095,7 @@ fn require_counts(
     }
 }
 
-fn run(command: Command) -> Result<()> {
+fn run(command: Command, limits: kira_scio::ReadLimits) -> Result<()> {
     match command {
         Command::Run(options) => run_workflow(*options)?,
         Command::Validate { input, cache } => {
@@ -1663,7 +1666,7 @@ fn run(command: Command) -> Result<()> {
             min_count,
             min_cells,
         } => {
-            let matrix = normalization::read_mex(&files.input)?;
+            let matrix = normalization::read_mex_limited(&files.input, limits)?;
             let mut sums = vec![(0u64, 0usize); matrix.features().len()];
             for (&row, &count) in matrix.view().indices().iter().zip(matrix.values()) {
                 let row = row as usize;
@@ -1690,7 +1693,7 @@ fn run(command: Command) -> Result<()> {
             scale,
             idf,
         } => {
-            let matrix = normalization::read_mex(&path)?;
+            let matrix = normalization::read_mex_limited(&path, limits)?;
             let normalized = if let Some(idf) = idf {
                 let parameters = TfidfParameters::read(input(&idf)?)?;
                 normalization::tfidf_with_parameters(&matrix, &parameters)?
@@ -1699,15 +1702,23 @@ fn run(command: Command) -> Result<()> {
             };
             normalized.write_mex(&out)?;
         }
-        Command::ImportMatrix(options) => kira_atac::tenx::import(*options)?,
+        Command::ImportMatrix(mut options) => {
+            options.max_entries = limits.max_entries;
+            options.max_axis_len = limits.max_axis_len;
+            kira_atac::tenx::import(*options)?;
+        }
         Command::ExportMatrix { input, out, format } => {
-            let m = normalization::read_mex(&input)?;
+            let m = normalization::read_mex_limited(&input, limits)?;
             let gex = input.join("gex");
             write_directory(&out, |dir| {
                 kira_atac::tenx::export(&m, format, dir, gex.exists().then_some(gex.as_path()))
             })?;
         }
-        Command::Interchange(options) => kira_atac::interchange::convert(*options)?,
+        Command::Interchange(mut options) => {
+            options.max_entries = limits.max_entries;
+            options.max_axis = limits.max_axis_len;
+            kira_atac::interchange::convert(*options)?;
+        }
         Command::FitLsi {
             input,
             model,
@@ -1723,7 +1734,7 @@ fn run(command: Command) -> Result<()> {
             if model.extension().is_some_and(|x| x == "gz") {
                 return Err(invalid("use an uncompressed .kmp file"));
             }
-            let counts = normalization::read_mex(&input)?;
+            let counts = normalization::read_mex_limited(&input, limits)?;
             let model_data = kira_atac::projection::fit(
                 &counts,
                 &TfidfOptions { method, scale },
@@ -1749,7 +1760,7 @@ fn run(command: Command) -> Result<()> {
                 io::BufReader::new(File::open(model)?),
                 memory_limit as u64,
             )?;
-            let matrix = normalization::read_mex(&input)?;
+            let matrix = normalization::read_mex_limited(&input, limits)?;
             write_directory(&out, |dir| {
                 output(&dir.join("embeddings.tsv"), |writer| {
                     kira_atac::projection::project(&model, &matrix, memory_limit, writer)
@@ -1781,12 +1792,15 @@ fn run(command: Command) -> Result<()> {
             };
             let result = if counts {
                 normalization::lsi_counts(
-                    &normalization::read_mex(&path)?,
+                    &normalization::read_mex_limited(&path, limits)?,
                     &TfidfOptions { method, scale },
                     &options,
                 )?
             } else {
-                normalization::lsi(&normalization::read_normalized_mex(&path)?, &options)?
+                normalization::lsi(
+                    &normalization::read_normalized_mex_limited(&path, limits)?,
+                    &options,
+                )?
             };
             write_directory(&out, |directory| write_lsi(directory, &result))?;
         }
@@ -1869,7 +1883,7 @@ fn run(command: Command) -> Result<()> {
                 if !locations.insert(fs::canonicalize(path)?) {
                     return Err(invalid("repeated input library path"));
                 }
-                let matrix = normalization::read_mex(Path::new(path))?;
+                let matrix = normalization::read_mex_limited(Path::new(path), limits)?;
                 require_counts(&matrix, false, allow_legacy)?;
                 sources.push((sample, matrix));
             }
@@ -1891,7 +1905,7 @@ fn run(command: Command) -> Result<()> {
             out,
             min_cells,
         } => {
-            let matrix = normalization::read_mex(&path)?;
+            let matrix = normalization::read_mex_limited(&path, limits)?;
             require_counts(&matrix, false, allow_legacy)?;
             let metadata = Metadata::read(input(&metadata)?, "barcode")?;
             let result = pseudobulk::aggregate_assigned(
@@ -1926,7 +1940,7 @@ fn run(command: Command) -> Result<()> {
             {
                 return Err(invalid("design and result paths must differ"));
             }
-            let matrix = normalization::read_mex(&path.join("counts"))?;
+            let matrix = normalization::read_mex_limited(&path.join("counts"), limits)?;
             require_counts(&matrix, true, allow_legacy)?;
             if design.method == differential::DifferentialMethod::NegativeBinomial
                 && matrix.provenance().is_some_and(|p| {
@@ -2084,7 +2098,7 @@ fn run(command: Command) -> Result<()> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match Hardware::detect().and_then(|_| run(cli.command)) {
+    match Hardware::detect().and_then(|_| run(cli.command, cli.limits.read()?)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("kira-atac: {error}");

@@ -255,3 +255,45 @@ fn shared_reference_checks_include_consensus_genes_and_qc() {
         false,
     );
 }
+
+#[test]
+fn matrix_readers_apply_the_same_sparse_limits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let d = tmp.path();
+    fixture(d);
+    for opt in ["--max-entries", "--max-axis", "--max-axis-len"] {
+        run(
+            d,
+            &["tfidf", "--input", "m", "--out", "too-big", opt, "1"],
+            false,
+        );
+    }
+    run(
+        d,
+        &[
+            "tfidf",
+            "--input",
+            "m",
+            "--out",
+            "fits",
+            "--max-entries",
+            "2",
+            "--max-axis",
+            "2",
+        ],
+        true,
+    );
+    run(
+        d,
+        &[
+            "lsi",
+            "--input",
+            "fits",
+            "--out",
+            "too-big",
+            "--max-entries",
+            "1",
+        ],
+        false,
+    );
+}

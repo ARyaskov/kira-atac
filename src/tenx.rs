@@ -99,9 +99,9 @@ pub struct Import {
     /// Preprocessing declaration for a reconstructed Multiome matrix.
     #[arg(long, value_enum, required_if_eq("format", "multiome"))]
     pub deduplication: Option<Deduplication>,
-    #[arg(long, default_value_t = 100_000_000)]
+    #[arg(skip)]
     pub max_entries: usize,
-    #[arg(long, default_value_t = 10_000_000)]
+    #[arg(skip)]
     pub max_axis_len: usize,
 }
 fn invalid(s: &str) -> Error {

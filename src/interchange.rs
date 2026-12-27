@@ -65,10 +65,10 @@ pub struct Interchange {
     /// Python environment for annotated exchange.
     #[arg(long, default_value = "python3")]
     python: PathBuf,
-    #[arg(long, default_value_t = 10_000_000)]
-    max_entries: usize,
-    #[arg(long, default_value_t = 10_000_000)]
-    max_axis: usize,
+    #[arg(skip)]
+    pub max_entries: usize,
+    #[arg(skip)]
+    pub max_axis: usize,
 }
 
 impl Format {
