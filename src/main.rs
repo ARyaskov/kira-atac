@@ -1543,19 +1543,26 @@ fn run(command: Command) -> Result<()> {
             min_fragments,
         } => {
             let cache = Cache::open(files.input)?;
-            let mut counts = std::collections::HashMap::<&str, u64>::new();
-            for fragment in cache.fragments() {
-                let count = counts.entry(fragment.barcode).or_default();
-                *count = count
-                    .checked_add(1)
-                    .ok_or_else(|| invalid("per-cell fragment count overflow"))?;
-            }
-            let kept = cache
-                .fragments()
-                .filter(|fragment| counts[fragment.barcode] >= min_fragments)
-                .map(|fragment| fragment.to_owned())
-                .collect::<Vec<_>>();
-            Cache::write_identified(files.output, cache.metadata(), &kept, cache.identity())?;
+            let keep = cache
+                .barcode_names()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, name)| {
+                    (cache.by_cell_id(i).len() as u64 >= min_fragments).then_some(name.as_str())
+                })
+                .collect::<std::collections::HashSet<_>>();
+            Cache::write_declared(
+                files.output,
+                cache.metadata(),
+                cache
+                    .fragments()
+                    .filter(|f| keep.contains(f.barcode))
+                    .map(|f| Ok(f.to_owned())),
+                cache.identity(),
+                64 * 1024 * 1024,
+                true,
+                cache.deduplication(),
+            )?;
         }
         Command::SelectFeatures {
             files,

@@ -149,6 +149,23 @@ fn unknown_support_does_not_imply_unique_fragments() {
     );
     fs::write(d.join("f"), "c\t1\t2\tx\t2\n").unwrap();
     run(d, &args, true);
+    run(
+        d,
+        &[
+            "filter-cells",
+            "--input",
+            "strict",
+            "--out",
+            "kept",
+            "--min-fragments",
+            "1",
+        ],
+        true,
+    );
+    assert_eq!(
+        fs::read(d.join("strict")).unwrap(),
+        fs::read(d.join("kept")).unwrap()
+    );
     run(d, &["qc", "--input", "strict", "--out", "q2"], true);
     assert!(
         fs::read_to_string(d.join("q2/cells.tsv"))
