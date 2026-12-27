@@ -99,14 +99,13 @@ pub fn merge<'a>(
                 original: original.clone(),
             });
 
-            let offsets_in = matrix.column_offsets();
-            let range = offsets_in[column]..offsets_in[column + 1];
+            let (indices, values) = matrix.view().segment(column).expect("valid column");
             entries.clear();
             entries.extend(
-                matrix.row_indices()[range.clone()]
+                indices
                     .iter()
-                    .zip(&matrix.values()[range])
-                    .map(|(&row, &count)| (feature_order[row], count)),
+                    .zip(values)
+                    .map(|(&row, &count)| (feature_order[row as usize], count)),
             );
             entries.sort_unstable_by_key(|&(row, _)| row);
             for &(row, count) in &entries {

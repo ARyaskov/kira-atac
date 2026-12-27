@@ -55,16 +55,73 @@ pub struct MatrixOptions {
     pub coordinates: CoordinateState,
 }
 
-/// A feature-by-cell CSC matrix. Each column contains strictly increasing row
-/// indices and exact, positive integer counts.
-#[derive(Debug, Eq, PartialEq)]
+use kira_matrix::{Layout, Shape, SparseMatrix, SparseView, Value};
+use std::sync::OnceLock;
+
+pub(crate) fn numeric_error(error: impl std::fmt::Display) -> Error {
+    Error::Invalid(format!("sparse matrix: {error}"))
+}
+
+/// The compatibility accessors allocate only when an older consumer requests usize slices.
+#[derive(Debug)]
+pub(crate) struct Csc<T> {
+    matrix: SparseMatrix<T>,
+    offsets: OnceLock<Vec<usize>>,
+    rows: OnceLock<Vec<usize>>,
+}
+
+impl<T: Value> Csc<T> {
+    pub(crate) fn new(
+        nrows: usize,
+        ncols: usize,
+        offsets: Vec<u64>,
+        rows: Vec<u32>,
+        values: Vec<T>,
+    ) -> Result<Self> {
+        let matrix = SparseMatrix::new(
+            Shape::new(nrows as u64, ncols as u64),
+            Layout::Csc,
+            offsets,
+            rows,
+            values,
+        )
+        .map_err(numeric_error)?;
+        Ok(Self {
+            matrix,
+            offsets: OnceLock::new(),
+            rows: OnceLock::new(),
+        })
+    }
+    pub(crate) fn view(&self) -> SparseView<'_, T> {
+        self.matrix.view()
+    }
+    pub(crate) fn offsets(&self) -> &[usize] {
+        self.offsets
+            .get_or_init(|| self.view().indptr().iter().map(|&i| i as usize).collect())
+    }
+    pub(crate) fn rows(&self) -> &[usize] {
+        self.rows
+            .get_or_init(|| self.view().indices().iter().map(|&i| i as usize).collect())
+    }
+}
+
+#[derive(Debug)]
 pub struct AccessibilityMatrix {
     features: Vec<Feature>,
     barcodes: Vec<String>,
-    column_offsets: Vec<usize>,
-    row_indices: Vec<usize>,
-    values: Vec<u64>,
+    counts: Csc<u64>,
 }
+
+impl PartialEq for AccessibilityMatrix {
+    fn eq(&self, other: &Self) -> bool {
+        self.features == other.features
+            && self.barcodes == other.barcodes
+            && self.view().indptr() == other.view().indptr()
+            && self.view().indices() == other.view().indices()
+            && self.values() == other.values()
+    }
+}
+impl Eq for AccessibilityMatrix {}
 
 impl AccessibilityMatrix {
     pub(crate) fn from_csc(
@@ -74,25 +131,43 @@ impl AccessibilityMatrix {
         row_indices: Vec<usize>,
         values: Vec<u64>,
     ) -> Result<Self> {
-        validate_csc(
-            &features,
-            &barcodes,
-            &column_offsets,
-            &row_indices,
-            values.len(),
-        )?;
+        let rows = row_indices
+            .into_iter()
+            .map(|row| u32::try_from(row).map_err(numeric_error))
+            .collect::<Result<_>>()?;
+        Self::from_compact(
+            features,
+            barcodes,
+            column_offsets.into_iter().map(|i| i as u64).collect(),
+            rows,
+            values,
+        )
+    }
+
+    pub(crate) fn from_compact(
+        features: Vec<Feature>,
+        barcodes: Vec<String>,
+        offsets: Vec<u64>,
+        rows: Vec<u32>,
+        values: Vec<u64>,
+    ) -> Result<Self> {
+        validate_labels(&features, &barcodes)?;
         if values.contains(&0) {
             return Err(Error::Invalid(
                 "CSC contains an explicit zero integer count".into(),
             ));
         }
+        let counts = Csc::new(features.len(), barcodes.len(), offsets, rows, values)?;
         Ok(Self {
             features,
             barcodes,
-            column_offsets,
-            row_indices,
-            values,
+            counts,
         })
+    }
+
+    /// Borrow the canonical features-by-cells CSC without widening indices.
+    pub fn view(&self) -> SparseView<'_, u64> {
+        self.counts.view()
     }
 
     pub fn features(&self) -> &[Feature] {
@@ -104,15 +179,15 @@ impl AccessibilityMatrix {
     }
 
     pub fn column_offsets(&self) -> &[usize] {
-        &self.column_offsets
+        self.counts.offsets()
     }
 
     pub fn row_indices(&self) -> &[usize] {
-        &self.row_indices
+        self.counts.rows()
     }
 
     pub fn values(&self) -> &[u64] {
-        &self.values
+        self.view().data()
     }
 
     /// Write a one-based Matrix Market integer coordinate matrix.
@@ -123,16 +198,16 @@ impl AccessibilityMatrix {
             "{} {} {}",
             self.features.len(),
             self.barcodes.len(),
-            self.values.len()
+            self.values().len()
         )?;
-        for (cell, range) in self.column_offsets.windows(2).enumerate() {
-            for entry in range[0]..range[1] {
+        for (cell, range) in self.view().indptr().windows(2).enumerate() {
+            for entry in range[0] as usize..range[1] as usize {
                 writeln!(
                     writer,
                     "{} {} {}",
-                    self.row_indices[entry] + 1,
+                    u64::from(self.view().indices()[entry]) + 1,
                     cell + 1,
-                    self.values[entry]
+                    self.values()[entry]
                 )?;
             }
         }
@@ -160,6 +235,28 @@ pub(crate) fn validate_csc(
     rows: &[usize],
     values_len: usize,
 ) -> Result<()> {
+    validate_labels(features, barcodes)?;
+    if offsets.len().checked_sub(1) != Some(barcodes.len())
+        || offsets.first() != Some(&0)
+        || offsets.last() != Some(&values_len)
+        || rows.len() != values_len
+        || offsets.windows(2).any(|pair| pair[0] > pair[1])
+    {
+        return Err(Error::Invalid("inconsistent CSC dimensions".into()));
+    }
+    if offsets.windows(2).any(|pair| {
+        let column = &rows[pair[0]..pair[1]];
+        column.last().is_some_and(|row| *row >= features.len())
+            || column.windows(2).any(|pair| pair[0] >= pair[1])
+    }) {
+        return Err(Error::Invalid(
+            "CSC row indices must be in range and strictly increasing in each column".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_labels(features: &[Feature], barcodes: &[String]) -> Result<()> {
     let mut names = BTreeSet::new();
     for feature in features {
         if feature.start >= feature.end
@@ -179,23 +276,6 @@ pub(crate) fn validate_csc(
         .any(|barcode| !valid_label(barcode) || !names.insert(barcode))
     {
         return Err(Error::Invalid("invalid or repeated CSC barcode".into()));
-    }
-    if offsets.len().checked_sub(1) != Some(barcodes.len())
-        || offsets.first() != Some(&0)
-        || offsets.last() != Some(&values_len)
-        || rows.len() != values_len
-        || offsets.windows(2).any(|pair| pair[0] > pair[1])
-    {
-        return Err(Error::Invalid("inconsistent CSC dimensions".into()));
-    }
-    if offsets.windows(2).any(|pair| {
-        let column = &rows[pair[0]..pair[1]];
-        column.last().is_some_and(|row| *row >= features.len())
-            || column.windows(2).any(|pair| pair[0] >= pair[1])
-    }) {
-        return Err(Error::Invalid(
-            "CSC row indices must be in range and strictly increasing in each column".into(),
-        ));
     }
     Ok(())
 }
@@ -565,32 +645,27 @@ impl<'a> Counts<'a> {
         Ok(())
     }
 
-    fn finish(self, features: Vec<Feature>) -> AccessibilityMatrix {
+    fn finish(self, features: Vec<Feature>) -> Result<AccessibilityMatrix> {
         let mut entries: Vec<_> = self.entries.into_iter().collect();
         entries.sort_unstable_by_key(|(key, _)| *key);
         let nnz = entries.len();
         let mut entries = entries.into_iter().peekable();
-        let mut matrix = AccessibilityMatrix {
-            features,
-            barcodes: Vec::with_capacity(self.cells.len()),
-            column_offsets: Vec::with_capacity(self.cells.len() + 1),
-            row_indices: Vec::with_capacity(nnz),
-            values: Vec::with_capacity(nnz),
-        };
-        matrix.column_offsets.push(0);
+        let mut offsets = Vec::with_capacity(self.cells.len() + 1);
+        let mut rows = Vec::with_capacity(nnz);
+        let mut values = Vec::with_capacity(nnz);
+        let mut barcodes = Vec::with_capacity(self.cells.len());
+        offsets.push(0);
         for cell in self.cells {
-            matrix.barcodes.push(cell.to_owned());
-            while entries
-                .peek()
-                .is_some_and(|((barcode, _), _)| *barcode == cell)
+            barcodes.push(cell.to_owned());
+            while let Some(((_, row), value)) =
+                entries.next_if(|((barcode, _), _)| *barcode == cell)
             {
-                let ((_, row), value) = entries.next().expect("entry was just inspected");
-                matrix.row_indices.push(row);
-                matrix.values.push(value);
+                rows.push(u32::try_from(row).map_err(numeric_error)?);
+                values.push(value);
             }
-            matrix.column_offsets.push(matrix.values.len());
+            offsets.push(values.len() as u64);
         }
-        matrix
+        AccessibilityMatrix::from_compact(features, barcodes, offsets, rows, values)
     }
 }
 
@@ -662,7 +737,7 @@ pub fn build_from<'a>(
             return Err(error);
         }
     }
-    Ok(counts.finish(features.to_vec()))
+    counts.finish(features.to_vec())
 }
 
 /// Count fixed-width tiles using direct endpoint or fragment-span arithmetic.
@@ -732,7 +807,7 @@ pub fn build_tiles_from<'a>(
             }
         }
     }
-    Ok(counts.finish(features))
+    counts.finish(features)
 }
 
 #[cfg(test)]
@@ -805,11 +880,11 @@ mod tests {
                     matrix.values().len()
                 );
                 for (col, barcode) in matrix.barcodes().iter().enumerate() {
-                    let range = matrix.column_offsets[col]..matrix.column_offsets[col + 1];
-                    let actual: HashMap<_, _> = matrix.row_indices[range.clone()]
+                    let range = matrix.column_offsets()[col]..matrix.column_offsets()[col + 1];
+                    let actual: HashMap<_, _> = matrix.row_indices()[range.clone()]
                         .iter()
                         .copied()
-                        .zip(matrix.values[range].iter().copied())
+                        .zip(matrix.values()[range].iter().copied())
                         .collect();
                     for (row, feature) in features.iter().enumerate() {
                         let mut expected = 0;
@@ -960,4 +1035,23 @@ mod tests {
         assert!(matrix.write_mex(&path).is_err());
         Ok(())
     }
+}
+
+#[test]
+fn compact_counts_retain_exact_values_and_lazy_compatibility() -> Result<()> {
+    let matrix = AccessibilityMatrix::from_compact(
+        read_bed(&b"chr1\t0\t1"[..])?,
+        vec!["a".into(), "b".into()],
+        vec![0, 0, 1],
+        vec![0],
+        vec![u64::MAX],
+    )?;
+    assert_eq!(
+        matrix.view().segment(1),
+        Some((&[0u32][..], &[u64::MAX][..]))
+    );
+    assert!(matrix.counts.rows.get().is_none());
+    assert_eq!(matrix.row_indices(), [0]);
+    assert_eq!(matrix.column_offsets(), [0, 0, 1]);
+    Ok(())
 }

@@ -1188,7 +1188,8 @@ fn run(command: Command) -> Result<()> {
         } => {
             let matrix = normalization::read_mex(&files.input)?;
             let mut sums = vec![(0u64, 0usize); matrix.features().len()];
-            for (&row, &count) in matrix.row_indices().iter().zip(matrix.values()) {
+            for (&row, &count) in matrix.view().indices().iter().zip(matrix.values()) {
+                let row = row as usize;
                 sums[row].0 = sums[row]
                     .0
                     .checked_add(count)
