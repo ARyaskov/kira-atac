@@ -341,7 +341,13 @@ fn repeated_barcodes_stay_separate_through_sample_comparison() {
         "condition,treated,control",
         "--out",
         path(&result),
+        "--completion-manifest",
+        path(&groups.join("done.json")),
     ]);
+    let marker: serde_json::Value =
+        serde_json::from_slice(&fs::read(groups.join("done.json")).unwrap()).unwrap();
+    assert_eq!(marker["status"], "complete");
+    assert_eq!(marker["outputs"].as_array().unwrap().len(), 1);
     let members = fs::read_to_string(groups.join("members.tsv")).unwrap();
     assert_eq!(members.lines().count(), 5);
     assert!(members.contains("\tA:shared\n"));
@@ -360,7 +366,10 @@ fn repeated_barcodes_stay_separate_through_sample_comparison() {
         path(&missing),
         "--design-out",
         path(&groups.join("unused.tsv")),
+        "--completion-manifest",
+        path(&groups.join("failed.json")),
     ]);
+    assert!(!groups.join("failed.json").exists());
     assert!(!failed.status.success());
     assert!(!missing.exists() && !groups.join("unused.tsv").exists());
     let table = groups.join("groups.tsv");

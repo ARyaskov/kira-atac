@@ -171,7 +171,11 @@ output with companions is buffered on disk and emitted last. A broken pipe
 can leave a partial stream. A filesystem crash or termination between
 links can leave companions without the main result. Use a private empty
 output directory and check the exit status. Independent paths do not
-constitute a crash-atomic transaction.
+constitute a crash-atomic transaction. For named output sets, add
+`--completion-manifest done.json` and consume the outputs only when the
+marker exists. Its ordered output list ends with the primary file.
+The marker is linked last and is absent when publication fails. Use
+a fresh path for every run. No marker can recover data lost after a crash.
 
 Use `qc --qc-profile signac-fast --tss-cohort cells.txt` with `--tss` and
 `--sizes` to freeze the mean used for zero-flank imputation. The cohort

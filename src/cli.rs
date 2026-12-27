@@ -112,6 +112,9 @@ pub(super) enum Command {
     },
     /// Convert paired alignments into coordinate-collapsed fragments.
     Fragments {
+        /// Publish a JSON completion record last for a named output set.
+        #[arg(long)]
+        completion_manifest: Option<PathBuf>,
         #[command(flatten)]
         policy: alignment::AlignmentPolicy,
         #[command(flatten)]
@@ -355,6 +358,9 @@ pub(super) enum Command {
     },
     /// Test motif presence enrichment in selected peaks against a peak universe.
     MotifEnrichment {
+        /// Publish a JSON completion record last for a named output set.
+        #[arg(long)]
+        completion_manifest: Option<PathBuf>,
         #[command(flatten)]
         matching: motifs::Matching,
         /// File with one background peak identifier per line.
@@ -401,6 +407,9 @@ pub(super) enum Command {
     },
     /// Compare conditions in a pseudobulk stratum with a sample-level design.
     Differential {
+        /// Publish a JSON completion record last for a named output set.
+        #[arg(long)]
+        completion_manifest: Option<PathBuf>,
         /// Accept unverified count units and reference for legacy bundles.
         #[arg(long)]
         allow_legacy: bool,

@@ -380,6 +380,7 @@
         "--barcode-tag",
         "--bulk-barcode",
         "--clipping",
+        "--completion-manifest",
         "--exclude-marked-duplicates",
         "--help",
         "--input",
@@ -712,6 +713,7 @@
         "--accessibility-log2-bin",
         "--background",
         "--balance-out",
+        "--completion-manifest",
         "--gc-bins",
         "--help",
         "--mappability-bins",
@@ -767,6 +769,7 @@
       "options": [
         "--allow-legacy",
         "--batch-column",
+        "--completion-manifest",
         "--contrast",
         "--counts-out",
         "--covariate",

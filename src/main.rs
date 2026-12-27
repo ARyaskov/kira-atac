@@ -327,6 +327,7 @@ fn run(mut command: Command, resources: limits::ResourceLimits) -> Result<()> {
             })?;
         }
         Command::Fragments {
+            completion_manifest,
             policy,
             files,
             barcode_tag,
@@ -357,7 +358,7 @@ fn run(mut command: Command, resources: limits::ResourceLimits) -> Result<()> {
                     "alignment report must use a separate new output path",
                 ));
             }
-            let mut batch = Batch::default();
+            let mut batch = Batch::new(completion_manifest);
             let side = policy
                 .report
                 .as_deref()
@@ -853,6 +854,7 @@ fn run(mut command: Command, resources: limits::ResourceLimits) -> Result<()> {
             write_directory(&out, |directory| write_lsi(directory, &result))?;
         }
         Command::MotifEnrichment {
+            completion_manifest,
             matching,
             background,
             selected,
@@ -886,7 +888,7 @@ fn run(mut command: Command, resources: limits::ResourceLimits) -> Result<()> {
                 return Err(invalid("use a separate new balance output path"));
             }
             let analysis = motifs::analyze(&background, &selected, &occurrences, &matching)?;
-            let mut batch = Batch::default();
+            let mut batch = Batch::new(completion_manifest);
             let side = matching
                 .balance_out
                 .as_deref()
@@ -974,6 +976,7 @@ fn run(mut command: Command, resources: limits::ResourceLimits) -> Result<()> {
             })?;
         }
         Command::Differential {
+            completion_manifest,
             allow_legacy,
             mut design,
             input: path,
@@ -1015,7 +1018,7 @@ fn run(mut command: Command, resources: limits::ResourceLimits) -> Result<()> {
             }
             let groups = Metadata::read(table.as_slice(), "group_id")?;
             let samples = Metadata::read(input(&metadata)?, "sample_id")?;
-            let mut batch = Batch::default();
+            let mut batch = Batch::new(completion_manifest);
             design.counts_out = design
                 .counts_out
                 .as_deref()

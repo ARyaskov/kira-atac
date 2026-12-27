@@ -56,10 +56,18 @@ pub(super) fn write_directory(
 
 #[derive(Default)]
 pub(super) struct Batch {
+    completion: Option<PathBuf>,
     stdout: Option<tempfile::TempDir>,
     pending: Vec<(tempfile::TempDir, PathBuf, PathBuf)>,
 }
 impl Batch {
+    pub(super) fn new(completion: Option<PathBuf>) -> Self {
+        Self {
+            completion,
+            ..Default::default()
+        }
+    }
+
     pub(super) fn stage(&mut self, dest: &Path) -> Result<PathBuf> {
         if dest == Path::new("-") {
             return Err(invalid("companion outputs require named files"));
@@ -85,7 +93,12 @@ impl Batch {
         Ok(path)
     }
     pub(super) fn primary(&mut self, dest: &Path) -> Result<PathBuf> {
-        if self.pending.is_empty() {
+        if self.completion.is_some() && dest == Path::new("-") {
+            return Err(invalid(
+                "a completion manifest requires a named primary result",
+            ));
+        }
+        if self.pending.is_empty() && self.completion.is_none() {
             return Ok(dest.to_owned());
         }
         if dest == Path::new("-") {
@@ -96,7 +109,28 @@ impl Batch {
         }
         self.stage(dest)
     }
-    pub(super) fn publish(self) -> Result<()> {
+    pub(super) fn publish(mut self) -> Result<()> {
+        if let Some(dest) = self.completion.take() {
+            let mut outputs = Vec::new();
+            for (_, src, target) in &self.pending {
+                let metadata = fs::metadata(src)?;
+                let kind = if metadata.is_dir() {
+                    "directory"
+                } else {
+                    "file"
+                };
+                outputs.push(serde_json::json!({"path":target.to_str().ok_or_else(||invalid("manifest paths must be UTF-8"))?,"kind":kind}));
+            }
+            let marker = self.stage(&dest)?;
+            output(&marker, |w| {
+                writeln!(
+                    w,
+                    "{}",
+                    serde_json::json!({"schema_version":1,"status":"complete","outputs":outputs})
+                )?;
+                Ok(())
+            })?;
+        }
         let mut links = Vec::new();
         let mut dirs = Vec::new();
         let result = (|| -> Result<()> {
