@@ -140,6 +140,9 @@ pub fn from_cache(
     blocks: Blocks,
 ) -> Result<AccessibilityMatrix> {
     validate_options(options)?;
+    let mut provenance = crate::provenance::Provenance::new(options);
+    provenance.source(cache, None)?;
+    provenance.deduplication = cache.deduplication();
     validate_labels(features, &[])?;
     let index = FeatureIndex::new(features)?;
     let (counts, barcodes) = collect(cache, features.len(), keep, blocks, |column, f| {
@@ -157,7 +160,7 @@ pub fn from_cache(
         features: features.to_vec(),
         barcodes,
         counts,
-        provenance: Some(crate::provenance::Provenance::new(options)),
+        provenance: Some(provenance),
     })
 }
 

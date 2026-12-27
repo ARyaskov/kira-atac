@@ -24,6 +24,20 @@ fn numeric_cell_blocks_match_the_interval_oracle_for_all_units() -> Result<()> {
     )?;
     let cache = Cache::open(path)?;
     let features = matrix::read_bed(&b"c\t2\t3\tx\nc\t0\t4\ty\nc\t0\t6\tz\n"[..])?;
+    assert!(
+        matrix::from_cache(
+            &cache,
+            &features,
+            &MatrixOptions {
+                coordinates: CoordinateState::RawAlignment,
+                counting: Fragment,
+                weight_by_support: false
+            },
+            None,
+            Blocks::default()
+        )
+        .is_err()
+    );
     for counting in [Fragment, Insertion, PairedInsertion, Coverage, Binary] {
         for weight_by_support in [false, true] {
             if weight_by_support && counting == Binary {
