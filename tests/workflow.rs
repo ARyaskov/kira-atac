@@ -334,6 +334,9 @@ fn repeated_barcodes_stay_separate_through_sample_comparison() {
         "--out",
         path(&result),
     ]);
+    let members = fs::read_to_string(groups.join("members.tsv")).unwrap();
+    assert_eq!(members.lines().count(), 5);
+    assert!(members.contains("\tA:shared\n"));
     let table = groups.join("groups.tsv");
     let stale = fs::read_to_string(&table)
         .unwrap()

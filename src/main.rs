@@ -1919,6 +1919,9 @@ fn run(command: Command) -> Result<()> {
             )?;
             write_directory(&out, |directory| {
                 result.counts.write_mex(&directory.join("counts"))?;
+                output(&directory.join("members.tsv"), |writer| {
+                    result.write_members(&matrix, writer)
+                })?;
                 output(&directory.join("groups.tsv"), |writer| {
                     result.write_groups(writer)
                 })

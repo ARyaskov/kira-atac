@@ -99,9 +99,28 @@ pub struct GroupedCounts {
     pub counts: AccessibilityMatrix,
     grouping_columns: Vec<String>,
     groups: Vec<(Vec<String>, usize)>,
+    members: Vec<Vec<usize>>,
 }
 
 impl GroupedCounts {
+    pub fn write_members(
+        &self,
+        source: &AccessibilityMatrix,
+        mut writer: impl Write,
+    ) -> Result<()> {
+        writeln!(writer, "group_id\tbarcode")?;
+        for (group, members) in self.counts.barcodes().iter().zip(&self.members) {
+            for &i in members {
+                let barcode = source
+                    .barcodes()
+                    .get(i)
+                    .ok_or_else(|| invalid("missing source barcode"))?;
+                writeln!(writer, "{group}\t{barcode}")?;
+            }
+        }
+        writer.flush()?;
+        Ok(())
+    }
     pub fn write_groups(&self, mut writer: impl Write) -> Result<()> {
         writeln!(
             writer,
@@ -177,38 +196,55 @@ pub fn aggregate_assigned(
 
     let mut ids = vec![u64::MAX; matrix.barcodes().len()];
     let mut groups = Vec::new();
+    let mut members = Vec::new();
     for (key, cells) in assignments {
         if cells.len() >= min_cells {
             for &column in &cells {
                 ids[column] = groups.len() as u64;
             }
             groups.push((key, cells.len()));
+            members.push(cells);
         }
     }
     if groups.is_empty() {
         return Err(invalid("no pseudobulk groups meet the minimum cell count"));
     }
-    // Discarded cells must never be summed together. Even a discarded sum can overflow.
-    let mut count = groups.len() as u64;
-    for id in &mut ids {
-        if *id == u64::MAX {
-            *id = count;
-            count += 1;
+    // Rejected cells never contribute to an accumulator.
+    let (column_offsets, row_indices, values) = if ids.contains(&u64::MAX) {
+        let (mut offsets, mut rows, mut values) = (vec![0], Vec::new(), Vec::new());
+        for group in &members {
+            let mut sums = BTreeMap::<u32, u64>::new();
+            for &column in group {
+                let (indices, counts) = matrix
+                    .view()
+                    .segment(column)
+                    .expect("validated source column");
+                for (&row, &n) in indices.iter().zip(counts) {
+                    let sum = sums.entry(row).or_default();
+                    *sum = sum
+                        .checked_add(n)
+                        .ok_or_else(|| invalid("grouped count overflow"))?;
+                }
+            }
+            for (row, n) in sums {
+                rows.push(row);
+                values.push(n);
+            }
+            offsets.push(rows.len() as u64);
         }
-    }
-    let grouped = matrix
-        .view()
-        .group_columns(&ids, count)
-        .map_err(crate::matrix::numeric_error)?;
-    let (mut column_offsets, rows, mut values) = grouped.into_parts();
-    column_offsets.truncate(groups.len() + 1);
-    let nnz = column_offsets[groups.len()] as usize;
-    values.truncate(nnz);
-    let row_indices = rows
-        .into_iter()
-        .take(nnz)
-        .map(|i| u32::try_from(i).map_err(crate::matrix::numeric_error))
-        .collect::<Result<Vec<_>>>()?;
+        (offsets, rows, values)
+    } else {
+        let grouped = matrix
+            .view()
+            .group_columns(&ids, groups.len() as u64)
+            .map_err(crate::matrix::numeric_error)?;
+        let (offsets, rows, values) = grouped.into_parts();
+        let rows = rows
+            .into_iter()
+            .map(|i| u32::try_from(i).map_err(crate::matrix::numeric_error))
+            .collect::<Result<Vec<_>>>()?;
+        (offsets, rows, values)
+    };
     let group_ids = groups
         .iter()
         .map(|(key, _)| {
@@ -237,6 +273,7 @@ pub fn aggregate_assigned(
         counts,
         grouping_columns,
         groups,
+        members,
     };
     let mut table = Vec::new();
     result.write_groups(&mut table)?;
