@@ -95,3 +95,28 @@ The regression fixtures compare a masked bin with an exact binomial tail
 and a finite multiple-testing formula. They also include a raised regional
 background where a nearby flank identifies the lack of local enrichment
 that a wider neighborhood misses.
+
+For a pairwise base Jaccard calculation and an independent check of the
+consensus regions, use one callset per donor with
+`scripts/check_peak_replicates.py BINARY --assembly GRCh38 --input donor-a=peaks-a.bed --input donor-b=peaks-b.bed`.
+Before comparing inputs, match populations, assemblies, eligibility
+criteria and BED interval definitions. The reported overlap quantifies
+reproducibility in territory and does not estimate biological FDR.
+
+The consensus verifier also ran on released GRCh38
+IDR-thresholded ENCODE NK-cell peaks from two distinct donor accessions.
+[ENCSR305QTE](https://www.encodeproject.org/experiments/ENCSR305QTE/) supplied
+75,496 intervals from [ENCFF024NFM](https://www.encodeproject.org/files/ENCFF024NFM/)
+for donor ENCDO311UBW. [ENCSR044ATC](https://www.encodeproject.org/experiments/ENCSR044ATC/)
+supplied 106,555 intervals from [ENCFF774APK](https://www.encodeproject.org/files/ENCFF774APK/)
+for donor ENCDO911LCI. The independently calculated consensus matched
+23,279,488 bases out of a 39,650,776-base union, giving base Jaccard
+0.587113. This checks interval-level consensus across external donor
+callsets. Both input files contain peaks called by the ENCODE pipeline.
+It does not calibrate KIRA peak inference on raw fragments.
+
+Compressed file SHA-256 values were
+`a4485a4f0fb29b54e3274eb24bddaef1941b3322706c286575dc2cb9f29ccf84`
+for ENCFF024NFM and
+`59fbd65ce09a97a88594e50cbb27f38b76b262bb5ceeb5cea0249eb51e99ec54`
+for ENCFF774APK.
