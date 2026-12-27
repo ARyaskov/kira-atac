@@ -227,3 +227,68 @@ fn invalid_count_matrix_does_not_publish_output() {
         assert!(!root.join("failed").exists());
     }
 }
+
+#[test]
+fn shared_cache_preserves_peak_order_and_checks_count_width() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("labels"), "z\na\nb\n").unwrap();
+    fs::write(root.join("peaks"), "chr2\t2\t9\tp2\nchr1\t0\t2\tp1\n").unwrap();
+    for n in [1_u64 << 32, (1_u64 << 32) - 1] {
+        let name = n.to_string();
+        fs::write(
+            root.join("a.mtx"),
+            format!("%%MatrixMarket matrix coordinate integer general\n2 3 2\n2 1 {n}\n1 3 7\n"),
+        )
+        .unwrap();
+        run(
+            root,
+            &[
+                "interchange",
+                "--from",
+                "matrix-market",
+                "--input",
+                "a.mtx",
+                "--barcodes",
+                "labels",
+                "--features",
+                "peaks",
+                "--to",
+                "kira-mex",
+                "--out",
+                &name,
+            ],
+            true,
+        );
+        let args = [
+            "interchange",
+            "--from",
+            "kira-mex",
+            "--input",
+            &name,
+            "--to",
+            "shared-cache",
+            "--out",
+            "shared",
+        ];
+        run(root, &args, n <= u32::MAX as u64);
+        if n > u32::MAX as u64 {
+            assert!(!root.join("shared").exists());
+            continue;
+        }
+        run(root, &args, false);
+        let m = kira_shared_sc_cache::read_shared_cache_owned(
+            &root.join("shared/atac.kira-organelle.bin"),
+        )
+        .unwrap();
+        assert_eq!(m.genes, ["p2", "p1"]);
+        assert_eq!(m.barcodes, ["z", "a", "b"]);
+        assert_eq!(m.col_ptr, [0, 1, 1, 2]);
+        assert_eq!(m.row_idx, [1, 0]);
+        assert_eq!(m.values_u32, [u32::MAX, 7]);
+        assert_eq!(
+            fs::read_to_string(root.join("shared/peaks.bed")).unwrap(),
+            "chr2\t2\t9\tp2\nchr1\t0\t2\tp1\n"
+        );
+    }
+}

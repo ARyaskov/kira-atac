@@ -28,6 +28,8 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Format {
     KiraMex,
+    /// Export an ATAC peak bundle in the KIRA shared CSC format.
+    SharedCache,
     MatrixMarket,
     Npz,
     H5ad,
@@ -171,6 +173,9 @@ fn validate_options(options: &Interchange) -> Result<()> {
     }
     let from_mex = options.from == Format::KiraMex;
     let to_mex = options.to == Format::KiraMex;
+    if options.from == Format::SharedCache {
+        return Err(invalid("shared-cache is export-only"));
+    }
     if from_mex == to_mex {
         return Err(invalid("interchange requires KIRA MEX on exactly one side"));
     }
@@ -582,6 +587,63 @@ fn annotated_export(options: &Interchange, matrix: &AccessibilityMatrix) -> Resu
     Ok(())
 }
 
+fn shared_export(out: &Path, matrix: &AccessibilityMatrix) -> Result<()> {
+    use kira_shared_sc_cache::{SHARED_CACHE_BASENAME, SharedCacheWriteInput, write_shared_cache};
+    let counts = matrix
+        .values()
+        .iter()
+        .copied()
+        .map(u32::try_from)
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|_| invalid("shared-cache counts must fit u32"))?;
+    let ids = matrix
+        .features()
+        .iter()
+        .map(|peak| peak.id.clone())
+        .collect::<Vec<_>>();
+    let staged = tempfile::tempdir_in(parent(out))?;
+    // The shared format calls its first axis genes. Keep the modality explicit
+    // in the file name and preserve the corresponding genomic intervals.
+    let filename = format!("atac.{SHARED_CACHE_BASENAME}");
+    write_shared_cache(
+        &staged.path().join(&filename),
+        &SharedCacheWriteInput {
+            genes: &ids,
+            barcodes: matrix.barcodes(),
+            col_ptr: matrix.view().indptr(),
+            row_idx: matrix.view().indices(),
+            values_u32: &counts,
+        },
+    )
+    .map_err(numeric_error)?;
+    let mut bed = BufWriter::new(File::create(staged.path().join("peaks.bed"))?);
+    for p in matrix.features() {
+        writeln!(bed, "{}\t{}\t{}\t{}", p.contig, p.start, p.end, p.id)?;
+    }
+    bed.flush()?;
+    drop(bed);
+    provenance::write(
+        staged.path(),
+        matrix.features(),
+        matrix.barcodes(),
+        "raw_counts",
+        matrix.provenance(),
+    )?;
+    fs::write(
+        staged.path().join("assay.json"),
+        serde_json::json!({
+            "schema_version":1,"feature_type":"Peaks","matrix":filename,
+            "coordinates":"peaks.bed","measurement":"raw_counts"
+        })
+        .to_string(),
+    )?;
+    if out.symlink_metadata().is_ok() {
+        return Err(invalid("shared-cache output already exists"));
+    }
+    fs::rename(staged.path(), out)?;
+    Ok(())
+}
+
 pub fn convert(options: Interchange) -> Result<()> {
     validate_options(&options)?;
     if options.to == Format::KiraMex {
@@ -597,6 +659,9 @@ pub fn convert(options: Interchange) -> Result<()> {
         || matrix.features().len().max(matrix.barcodes().len()) > options.max_axis
     {
         return Err(invalid("input exceeds the interchange size limits"));
+    }
+    if options.to == Format::SharedCache {
+        return shared_export(&options.out, &matrix);
     }
     if options.to.standalone() {
         standalone_export(&options, &matrix)

@@ -898,6 +898,7 @@ dependencies = [
  "kira-bam",
  "kira-matrix",
  "kira-scio",
+ "kira-shared-sc-cache",
  "kira-simd",
  "memmap2",
  "noodles-sam",
