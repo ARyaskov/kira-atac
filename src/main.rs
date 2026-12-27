@@ -424,6 +424,7 @@ fn run(mut command: Command, resources: limits::ResourceLimits) -> Result<()> {
             write_features(&files.output, &coverage::unify_peaks(&features, max_gap)?)?;
         }
         Command::CallPeaks {
+            adjusted_fragments,
             design,
             input: path,
             sizes,
@@ -432,8 +433,24 @@ fn run(mut command: Command, resources: limits::ResourceLimits) -> Result<()> {
             max_q,
             min_insertions,
         } => {
-            let cache = Cache::open(path)?;
             let sizes = matrix::read_genome_sizes(input(&sizes)?)?;
+            if adjusted_fragments {
+                return output(&out, |writer| {
+                    peaks::analyze_stream(
+                        records(&path)?,
+                        &sizes,
+                        &PeakOptions {
+                            bin_size,
+                            max_q_value: max_q,
+                            min_insertions,
+                            coordinates: CoordinateState::Tn5Adjusted,
+                        },
+                        &design,
+                        writer,
+                    )
+                });
+            }
+            let cache = Cache::open(path)?;
             checked_sizes(&cache, &sizes)?;
             match cache.deduplication() {
                 Deduplication::Uncollapsed => {

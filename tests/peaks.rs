@@ -313,3 +313,62 @@ fn local_blocks_include_flanking_endpoints_without_duplicate_calls() {
         ["chr1:0-100", "chr1:200-300", "chr1:300-400", "chr1:700-800"]
     );
 }
+
+#[test]
+fn grouped_adjusted_input_matches_global_cache_family_and_rejects_split_contigs() {
+    let mut rows = Vec::new();
+    let mut text = String::new();
+    for chrom in ["chr2", "chr1"] {
+        for i in 0..24 {
+            let mut f = fragment(format!("c{i}"), 200, 202);
+            f.contig = chrom.into();
+            rows.push(f);
+            text.push_str(&format!("{chrom}\t200\t202\tc{i}\t9\n"));
+        }
+    }
+    let fixture = Fixture::new("chr1\t1000\nchr2\t1000\n", rows);
+    fixture.write("selected","c0\nc1\nc2\nc3\nc4\nc5\nc6\nc7\nc8\nc9\nc10\nc11\nc12\nc13\nc14\nc15\nc16\nc17\nc18\nc19\n");
+    let opts = [
+        "--method",
+        "local",
+        "--barcodes",
+        "selected",
+        "--peak-boundaries",
+        "tested",
+    ];
+    let expected = fixture.result("cache.bed", &opts);
+    assert_eq!(expected.lines().count(), 2);
+    fixture.write("raw.tsv", &text);
+    let raw = |dest: &str| {
+        Command::new(env!("CARGO_BIN_EXE_kira-atac"))
+            .current_dir(fixture.dir.path())
+            .args([
+                "call-peaks",
+                "--input",
+                "raw.tsv",
+                "--adjusted-fragments",
+                "--sizes",
+                "genome.sizes",
+                "--bin-size",
+                "100",
+                "--out",
+                dest,
+            ])
+            .args(opts)
+            .output()
+            .unwrap()
+    };
+    let output = raw("direct.bed");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.path("direct.bed")).unwrap(),
+        expected
+    );
+    fixture.write("raw.tsv", &format!("{text}chr2\t1\t2\tc0\t1\n"));
+    assert!(!raw("bad.bed").status.success());
+    assert!(!fixture.path("bad.bed").exists());
+}

@@ -169,6 +169,9 @@ pub(super) enum Command {
     },
     /// Call enriched insertion windows using global or local background.
     CallPeaks {
+        /// Read grouped Tn5-adjusted, duplicate-collapsed TSV instead of KATAC.
+        #[arg(long)]
+        adjusted_fragments: bool,
         #[command(flatten)]
         design: peaks::PeakDesign,
         #[arg(long)]

@@ -136,51 +136,92 @@ pub fn analyze(
             }
         }
         PeakMethod::Local => {
-            let mut masks = Vec::new();
-            for path in [&design.blacklist, &design.unmappable]
-                .into_iter()
-                .flatten()
-            {
-                masks.extend(read_bed(buffered_input(File::open(path)?)?)?);
-            }
-            let radii = if design.background_radii.is_empty() {
-                &[5_000, 20_000]
-            } else {
-                design.background_radii.as_slice()
-            };
-            let weights = design
-                .background_weights
-                .as_ref()
-                .map(|path| BackgroundWeights::read(buffered_input(File::open(path)?)?, sizes))
-                .transpose()?;
-            let plan = local::LocalPlan::new(sizes, options, &masks, radii, weights.as_ref())?;
-            for peak in plan.call_blocks(
-                cache,
-                barcodes.as_ref(),
-                design.local_block_bins.unwrap_or(2048),
-            )? {
-                let (start, end) = match design.peak_boundaries {
-                    PeakBoundaries::Refined => (peak.start, peak.end),
-                    PeakBoundaries::Tested => (peak.test.start, peak.test.end),
-                };
-                writeln!(
-                    writer,
-                    "{}\t{}\t{}\t{}:{}-{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                    peak.test.contig,
-                    start,
-                    end,
-                    peak.test.contig,
-                    peak.test.start,
-                    peak.test.end,
-                    peak.test.insertions,
-                    peak.test.p_value,
-                    peak.test.q_value,
-                    peak.summit,
-                    peak.test.start,
-                    peak.test.end,
-                )?;
-            }
+            local_analysis(sizes, options, design, writer, |plan| {
+                plan.call_blocks(
+                    cache,
+                    barcodes.as_ref(),
+                    design.local_block_bins.unwrap_or(2048),
+                )
+            })?;
         }
+    }
+    Ok(())
+}
+
+/// Consume explicitly adjusted, coordinate-collapsed fragments in contiguous
+/// contig groups. The multiple-testing family still spans the full dictionary.
+pub fn analyze_stream(
+    records: impl Iterator<Item = Result<Fragment>>,
+    sizes: &[(String, u64)],
+    options: &PeakOptions,
+    design: &PeakDesign,
+    writer: &mut dyn Write,
+) -> Result<()> {
+    if design.method != PeakMethod::Local || design.local_block_bins.is_some() {
+        return Err(invalid(
+            "adjusted fragment input requires --method local without --local-block-bins",
+        ));
+    }
+    let selection = design
+        .barcodes
+        .as_deref()
+        .map(crate::qc::read_barcode_list)
+        .transpose()?;
+    local_analysis(sizes, options, design, writer, |plan| {
+        plan.call_grouped(
+            records.map(|r| r.map(local::InputRow::Owned)),
+            selection.as_ref(),
+            false,
+        )
+    })
+}
+
+fn local_analysis(
+    sizes: &[(String, u64)],
+    options: &PeakOptions,
+    design: &PeakDesign,
+    writer: &mut dyn Write,
+    call: impl FnOnce(&local::LocalPlan<'_>) -> Result<Vec<local::LocalPeak>>,
+) -> Result<()> {
+    let mut masks = Vec::new();
+    for path in [&design.blacklist, &design.unmappable]
+        .into_iter()
+        .flatten()
+    {
+        masks.extend(read_bed(buffered_input(File::open(path)?)?)?);
+    }
+    let radii = if design.background_radii.is_empty() {
+        &[5_000, 20_000]
+    } else {
+        design.background_radii.as_slice()
+    };
+    let weights = design
+        .background_weights
+        .as_ref()
+        .map(|path| BackgroundWeights::read(buffered_input(File::open(path)?)?, sizes))
+        .transpose()?;
+    let plan = local::LocalPlan::new(sizes, options, &masks, radii, weights.as_ref())?;
+    for peak in call(&plan)? {
+        let (start, end) = match design.peak_boundaries {
+            PeakBoundaries::Refined => (peak.start, peak.end),
+            PeakBoundaries::Tested => (peak.test.start, peak.test.end),
+        };
+        writeln!(
+            writer,
+            "{}\t{}\t{}\t{}:{}-{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            peak.test.contig,
+            start,
+            end,
+            peak.test.contig,
+            peak.test.start,
+            peak.test.end,
+            peak.test.insertions,
+            peak.test.p_value,
+            peak.test.q_value,
+            peak.summit,
+            peak.test.start,
+            peak.test.end,
+        )?;
     }
     Ok(())
 }

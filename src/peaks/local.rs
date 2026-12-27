@@ -161,56 +161,16 @@ pub fn call_local_peaks_with_weights<'a>(
     weights: Option<&BackgroundWeights>,
 ) -> Result<Vec<LocalPeak>> {
     let plan = LocalPlan::new(genome_sizes, options, excluded, radii, weights)?;
-    let empty_mask = Mask::default();
-    let mut called = Vec::new();
-    let mut cuts = BTreeMap::<u64, [u64; 2]>::new();
-    let mut current = None;
-    let mut fragment_count = 0_u64;
-    for fragment in fragments {
-        let (contig, length) = validate_fragment(fragment, &plan.lengths)?;
-        fragment_count += 1;
-        if fragment_count > MAX_EXACT_INTEGER {
-            return Err(invalid("peak calling supports at most 2^53 fragment rows"));
-        }
-        if let Some((name, len)) = current.filter(|&(name, _)| name != contig) {
-            if name > contig {
-                return Err(invalid("local peak calling requires lexical contig order"));
-            }
-            analyze_contig(
-                name,
-                (len, 0..len),
-                &Exposure::new(plan.masks.get(name).unwrap_or(&empty_mask), weights, name),
-                std::mem::take(&mut cuts),
-                options,
-                radii,
-                &mut called,
-            );
-        }
-        current = Some((contig, length));
-        let mask = plan.masks.get(contig).unwrap_or(&empty_mask);
-        for (endpoint, position) in [fragment.start, fragment.end - 1].into_iter().enumerate() {
-            if mask.callable_segment(position, length).is_some() {
-                cuts.entry(position).or_default()[endpoint] += 1;
-            }
-        }
-    }
-    if let Some((contig, length)) = current {
-        analyze_contig(
-            contig,
-            (length, 0..length),
-            &Exposure::new(
-                plan.masks.get(contig).unwrap_or(&empty_mask),
-                weights,
-                contig,
-            ),
-            cuts,
-            options,
-            radii,
-            &mut called,
-        );
-    }
+    plan.call_grouped(
+        fragments.into_iter().map(|f| Ok(InputRow::Borrowed(f))),
+        None,
+        true,
+    )
+}
 
-    Ok(finalize_peaks(called, plan.n_bins, options.max_q_value))
+pub(super) enum InputRow<'a> {
+    Borrowed(FragmentRef<'a>),
+    Owned(crate::fragment::Fragment),
 }
 
 pub(super) struct LocalPlan<'a> {
@@ -223,6 +183,87 @@ pub(super) struct LocalPlan<'a> {
 }
 
 impl<'a> LocalPlan<'a> {
+    pub(super) fn call_grouped<'b>(
+        &self,
+        fragments: impl Iterator<Item = Result<InputRow<'b>>>,
+        selection: Option<&HashSet<String>>,
+        lexical: bool,
+    ) -> Result<Vec<LocalPeak>> {
+        let plan = self;
+        let (options, radii, weights) = (self.options, self.radii, self.weights);
+        let empty_mask = Mask::default();
+        let mut called = Vec::new();
+        let mut cuts = BTreeMap::<u64, [u64; 2]>::new();
+        let mut current = None;
+        let mut fragment_count = 0_u64;
+        let mut finished = HashSet::new();
+        let mut seen = HashSet::new();
+        for item in fragments {
+            let row = item?;
+            let fragment = match &row {
+                InputRow::Borrowed(r) => *r,
+                InputRow::Owned(f) => FragmentRef::from(f),
+            };
+
+            let (contig, length) = validate_fragment(fragment, &plan.lengths)?;
+            if let Some(selection) = selection {
+                let Some(barcode) = selection.get(fragment.barcode) else {
+                    continue;
+                };
+                seen.insert(barcode);
+            }
+            fragment_count += 1;
+            if fragment_count > MAX_EXACT_INTEGER {
+                return Err(invalid("peak calling supports at most 2^53 fragment rows"));
+            }
+            if let Some((name, len)) = current.filter(|&(name, _)| name != contig) {
+                finished.insert(name);
+                if finished.contains(contig) {
+                    return Err(invalid("peak input has a repeated contig group"));
+                }
+                if lexical && name > contig {
+                    return Err(invalid("local peak calling requires lexical contig order"));
+                }
+                analyze_contig(
+                    name,
+                    (len, 0..len),
+                    &Exposure::new(plan.masks.get(name).unwrap_or(&empty_mask), weights, name),
+                    std::mem::take(&mut cuts),
+                    options,
+                    radii,
+                    &mut called,
+                );
+            }
+            current = Some((contig, length));
+            let mask = plan.masks.get(contig).unwrap_or(&empty_mask);
+            for (endpoint, position) in [fragment.start, fragment.end - 1].into_iter().enumerate() {
+                if mask.callable_segment(position, length).is_some() {
+                    cuts.entry(position).or_default()[endpoint] += 1;
+                }
+            }
+        }
+        if selection.is_some_and(|ids| ids.len() != seen.len()) {
+            return Err(invalid("peak barcode is absent from input"));
+        }
+        if let Some((contig, length)) = current {
+            analyze_contig(
+                contig,
+                (length, 0..length),
+                &Exposure::new(
+                    plan.masks.get(contig).unwrap_or(&empty_mask),
+                    weights,
+                    contig,
+                ),
+                cuts,
+                options,
+                radii,
+                &mut called,
+            );
+        }
+
+        Ok(finalize_peaks(called, plan.n_bins, options.max_q_value))
+    }
+
     pub(super) fn new(
         genome_sizes: &'a [(String, u64)],
         options: &'a PeakOptions,

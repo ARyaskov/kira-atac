@@ -468,6 +468,7 @@
     "call-peaks": {
       "description": "Call enriched insertion windows using global or local background",
       "options": [
+        "--adjusted-fragments",
         "--background-radius",
         "--background-weights",
         "--barcodes",

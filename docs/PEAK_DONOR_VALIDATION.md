@@ -29,3 +29,33 @@ found no consensus bases. The source read batches are small
 coordinate-ordered prefixes near the beginning of chr1. The result
 exercises independent donor workflows. Donor reproducibility at full
 sequencing depth remains outside this test.
+
+## Full-depth local calls on primary nuclear chromosomes
+
+The command `call-peaks --method local --adjusted-fragments` accepts
+a grouped fragment TSV or gzip file, including stdin. This flag asserts
+that upstream processing already collapsed duplicates and adjusted
+endpoints. Every contig must occupy one contiguous group in the selected
+population. A repeated group fails. The method retains the current
+contig's distinct cut sites and the significant candidates, with one
+genome-wide correction. For smaller workspaces the KATAC path supports
+bounded blocks with halos.
+
+Run `python3 scripts/check_primary_peaks.py target/debug/kira-atac
+fragments.tsv.gz singlecell.csv peaks.bed genome.chrom.sizes` for each
+[PBMC library](PUBLIC_ATAC_CHEMISTRY_VALIDATION.md). The references were
+the UCSC [hg19](https://hgdownload.soe.ucsc.edu/goldenPath/hg19/bigZips/hg19.chrom.sizes)
+and [hg38](https://hgdownload.soe.ucsc.edu/goldenPath/hg38/bigZips/hg38.chrom.sizes)
+chromosome sizes. All chromosome 1 through 22, X and Y fragments from
+producer-called cells were retained. No thinning, blacklist, sequence
+weights or mappability masks were applied. A separate Python interval
+sweep measured overlap of tested 500 bp windows with producer peak unions.
+
+| Library | Cells | Fragment rows | Called windows | Producer peaks | Shared bases | Jaccard |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| v1 | 413 | 6,146,285 | 57,417 | 126,180 | 26,577,672 | 0.30484 |
+| v1.1 | 484 | 9,296,524 | 77,435 | 65,887 | 31,324,361 | 0.48715 |
+
+These data share a nuclei preparation. They establish full-depth performance
+and within-library agreement. They do not establish cross-donor
+reproducibility or sensitivity against a biological truth set.
