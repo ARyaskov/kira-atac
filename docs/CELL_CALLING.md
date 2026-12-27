@@ -45,6 +45,18 @@ attainable BY-adjusted p-values computed from all candidate-specific
 control counts. The CLI warns when no candidate can attain the requested
 threshold, even before considering the observed FRiP scores.
 
+Use `--cell-call-beta-binomial-diagnostics` to examine evidence for
+overdispersion in the known background. For controls with at least two
+fragment rows, the report averages `x/n` and `x(x-1)/(n(n-1))` across
+barcodes, weighting each barcode equally. Under a common beta-binomial
+model, these estimate the first and second moments of the latent per-cell
+peak probability. The reported `rho` is the moment estimate of
+intraclass correlation. A positive estimate strictly below one supports
+finite method-of-moments shape parameters. Low-control and boundary
+estimates can leave those fields undefined. Depth-dependent rates, selected
+controls and dependencies between fragment rows can invalidate the model.
+The diagnostic does not change ranks, p-values, or cell calls.
+
 This is one assay-conditional outlier test. Biological sensitivity and
 specificity require validation on a held-out experiment. Cell Ranger's
 mixture calling, multi-assay inference, and demultiplexing follow their own

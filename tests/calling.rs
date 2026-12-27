@@ -285,3 +285,45 @@ fn depth_matching_reports_the_by_floor_and_rejects_unmatched_depths() {
         "matched\tfalse\tfalse\tNA\tNA\t2\t0.3333333333333333\t1\tbelow_cell_call_significance"
     ));
 }
+
+#[test]
+fn beta_binomial_diagnostic_reports_factorial_moments_without_changing_ranks() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let mut fragments = String::new();
+    for (barcode, in_peaks) in [("a", 0), ("b", 1), ("c", 3), ("d", 4), ("candidate", 4)] {
+        for i in 0..4 {
+            let start = if i < in_peaks { i } else { 100 + i };
+            fragments.push_str(&format!("chr1\t{start}\t{}\t{barcode}\t1\n", start + 1));
+        }
+    }
+    write_inputs(root, fragments);
+    fs::write(root.join("background.tsv"), "a\nb\nc\nd\n").unwrap();
+    assert_success(workflow(
+        root,
+        &[
+            "--background-barcodes",
+            "background.tsv",
+            "--cell-call-exact-depth",
+            "--cell-call-beta-binomial-diagnostics",
+            "--cell-call-max-q",
+            "1",
+        ],
+    ));
+    let qc = root.join("out/qc");
+    let summary: serde_json::Value =
+        serde_json::from_slice(&fs::read(qc.join("cell_selection.json")).unwrap()).unwrap();
+    let fit = &summary["background_beta_binomial_moments"];
+    for (name, value) in [
+        ("mean", 0.5),
+        ("second_moment", 0.375),
+        ("rho", 0.5),
+        ("alpha", 0.5),
+        ("beta", 0.5),
+    ] {
+        assert_eq!(fit[name], value);
+    }
+    assert_eq!(fit["usable_controls"], 4);
+    let decisions = fs::read_to_string(qc.join("barcode_decisions.tsv")).unwrap();
+    assert!(decisions.contains("candidate\ttrue\ttrue\tNA\tNA\t4\t0.4\t0.4\tNA"));
+}

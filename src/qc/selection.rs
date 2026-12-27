@@ -32,6 +32,9 @@ pub struct CellFilters {
         conflicts_with = "cell_call_depth_bins_per_octave"
     )]
     pub cell_call_exact_depth: bool,
+    /// Summarize fitted background beta-binomial moments without changing calls.
+    #[arg(long, requires = "background_barcodes")]
+    pub cell_call_beta_binomial_diagnostics: bool,
     /// Minimum fragment-body FRiP on a 0 to 1 scale.
     #[arg(long)]
     pub min_frip: Option<f64>,
@@ -141,11 +144,13 @@ fn validate(report: &QcReport, filters: &CellFilters, min_tss: Option<f64>) -> R
     if filters.cell_call_exact_depth && filters.cell_call_depth_bins_per_octave.is_some() {
         return Err(invalid("choose exact depth or bins per octave"));
     }
-    if (filters.cell_call_exact_depth || filters.cell_call_depth_bins_per_octave.is_some())
+    if (filters.cell_call_exact_depth
+        || filters.cell_call_depth_bins_per_octave.is_some()
+        || filters.cell_call_beta_binomial_diagnostics)
         && filters.background_barcodes.is_none()
     {
         return Err(invalid(
-            "cell call depth matching requires background barcodes",
+            "cell call depth matching and diagnostics require background barcodes",
         ));
     }
     if filters.exclude_doublets
@@ -221,6 +226,51 @@ impl Score {
         let lower = 1_u64 << octave;
         let subbin = u128::from(self.fragments - lower) * u128::from(bins) / u128::from(lower);
         u64::from(octave) * u64::from(bins) + subbin as u64
+    }
+}
+
+#[derive(serde::Serialize)]
+struct BetaBinomialMoments {
+    usable_controls: usize,
+    mean: Option<f64>,
+    second_moment: Option<f64>,
+    rho: Option<f64>,
+    alpha: Option<f64>,
+    beta: Option<f64>,
+}
+
+fn beta_binomial_moments(cells: &[CellQc], background: &HashSet<String>) -> BetaBinomialMoments {
+    let mut usable_controls = 0;
+    let mut first = 0.0;
+    let mut second = 0.0;
+    for score in cells
+        .iter()
+        .filter(|cell| background.contains(&cell.barcode))
+        .filter_map(Score::for_cell)
+        .filter(|score| score.fragments >= 2)
+    {
+        let (x, n) = (score.in_peaks as f64, score.fragments as f64);
+        first += x / n;
+        second += x * (x - 1.0) / (n * (n - 1.0));
+        usable_controls += 1;
+    }
+    let observed = usable_controls > 0;
+    let mean = first / usable_controls.max(1) as f64;
+    let second_moment = second / usable_controls.max(1) as f64;
+    let denominator = mean * (1.0 - mean);
+    let rho = (usable_controls >= 2 && denominator > 0.0)
+        .then(|| (second_moment - mean * mean) / denominator);
+    let concentration = rho
+        .filter(|&rho| rho > 0.0 && rho < 1.0)
+        .map(|rho| (1.0 - rho) / rho)
+        .filter(|value| value.is_finite());
+    BetaBinomialMoments {
+        usable_controls,
+        mean: observed.then_some(mean),
+        second_moment: observed.then_some(second_moment),
+        rho,
+        alpha: concentration.map(|scale| mean * scale),
+        beta: concentration.map(|scale| (1.0 - mean) * scale),
     }
 }
 
@@ -438,6 +488,18 @@ pub fn select(
             _ => {}
         }
     }
+    let moments = if filters.cell_call_beta_binomial_diagnostics {
+        background
+            .as_ref()
+            .map(|controls| beta_binomial_moments(&report.cells, controls))
+    } else {
+        None
+    };
+    let moments = serde_json::to_string(&moments).map_err(|error| {
+        invalid(format!(
+            "could not serialize background diagnostics: {error}"
+        ))
+    })?;
     let calling = whitelist.is_some() || calibration.is_some();
     let doublet_detection = doublets.is_some() || filters.flag_doublets_above_fragments.is_some();
     let present = |list: &Option<HashSet<String>>| {
@@ -590,6 +652,7 @@ pub fn select(
             json(unmatched(&doublets, doublet_list_observed)),
         ),
         ("cell_call_max_q", json(called_threshold)),
+        ("background_beta_binomial_moments", moments),
         ("cell_call_minimum_attainable_q", json(minimum_attainable_q)),
         (
             "cell_call_depth_bins_per_octave",
