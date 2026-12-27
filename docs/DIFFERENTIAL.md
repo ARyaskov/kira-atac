@@ -82,18 +82,36 @@ The model uses the log of the library total as an offset. With
 Library size normalization estimates changes in relative accessibility.
 Report how the exposure was chosen when using an alternative offset.
 
-The NB2 variance is `mu + dispersion * mu^2`. Dispersion is estimated by a
-Pearson moment calculation from the full Poisson fit, using residual degrees
-of freedom. Positive estimates with a floor of 1e-6 are shrunk on the log
-scale towards their across-feature median with ten prior degrees of freedom.
-When estimation fails for a feature, use the shared median. Use
-`--dispersion` to supply a fixed value at least 1e-6 for reproducibility or
-comparison to another implementation. Identical dispersion is used in the
-full and reduced fits for each feature. The likelihood-ratio test removes
-the condition term and uses a chi-square approximation with one degree of
-freedom. All-zero features are filtered automatically. Failed or
-nonconverged fits are reported as `NA` and consume a hypothesis in the BH
-adjustment. The command fails when no fit converges.
+The NB2 variance is mu + dispersion * mu^2. The default Pearson
+estimator fits the full Poisson design and divides its excess Pearson
+statistic by sum((1 - leverage_i) * mu_i). The weights account for
+unequal depth and the design. As an alternative, --nb-dispersion cox-reid
+maximizes the adjusted profile likelihood for each feature, with dispersion
+constrained to [1e-6, 100]. This costs several fits per feature. Both
+estimators use an abundance trend interpolated from log-scale bin medians.
+For LRT, feature dispersions shrink towards this trend with ten prior
+degrees of freedom. Supply a fixed dispersion of at least 1e-6 through
+--dispersion for comparison to an external implementation.
+
+When using fixed dispersion, the default NB test is LRT with one
+chi-square degree of freedom. When estimating dispersion, the default is
+a quasi-likelihood F test with the trend as the NB baseline. Choose
+either through --nb-test. The F statistic divides the nested-model
+deviance difference by max(1, (full deviance + 10) / (residual df + 10)).
+Its denominator degrees of freedom are residual df + 10. This simple
+moderation towards unit residual dispersion uses a predeclared prior.
+It differs from edgeR's fitted quasi-dispersion prior and small-count
+degrees-of-freedom adjustments. Treat the estimated-dispersion and QL
+paths as experimental until validated on representative assays. Fixed
+dispersion with the LRT retains the previous statistic and p-value.
+
+The output includes the test name, statistic and, for QL, the moderated
+dispersion factor and denominator degrees of freedom. All-zero features
+are filtered automatically. A feature with an entire condition at zero
+has no finite log-link condition coefficient. It is reported as
+boundary-all-zero-condition, with unavailable statistics. Boundary and
+other nonconvergent fits still consume hypotheses in BH. The command
+fails when no estimates or fits are available.
 
 Example for a paired B cell study with two batches and a numeric covariate.
 
@@ -123,7 +141,7 @@ python3 scripts/check_differential.py target/debug/kira-atac
 
 With R 4.6.2 and MASS 7.3-66, the paired fixture gave an absolute
 difference of about 1.5e-9 in the log2 rate ratio and 2.9e-13 in the
-p-value. A seeded 24-sample simulation with 200 null peaks and 200
+p-value. With the previous dispersion formula, a seeded 24-sample simulation with 200 null peaks and 200
 two-fold effects ran with estimated dispersion. Thirteen null peaks
 had nominal p below 0.05. At BH q below 0.05, nine null peaks and 199
 effect peaks were called. All 400 fits converged. These are observations

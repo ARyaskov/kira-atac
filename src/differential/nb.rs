@@ -2,8 +2,11 @@
 
 use std::{collections::BTreeSet, io::Write};
 
-use super::design::{Comparison, DifferentialDesign};
+use super::design::{Comparison, DifferentialDesign, DispersionMethod, NbTest};
 use crate::{Error, Result};
+
+mod dispersion;
+mod f_distribution;
 
 pub(super) const MIN_DISPERSION: f64 = 1e-6;
 const PRIOR_DF: f64 = 10.0;
@@ -157,14 +160,12 @@ fn dot(left: &[f64], right: &[f64]) -> f64 {
     left.iter().zip(right).map(|(x, y)| x * y).sum()
 }
 
-/// Solve (X'WX) step = X' score using a Cholesky factorization.
-fn scoring_step(design: &[Vec<f64>], weights: &[f64], scores: &[f64]) -> Option<Vec<f64>> {
+/// Cholesky factor of the Fisher information for independent observations.
+fn fisher_cholesky(design: &[Vec<f64>], weights: &[f64]) -> Option<Vec<Vec<f64>>> {
     let p = design[0].len();
     let mut lower = vec![vec![0.0; p]; p];
-    let mut rhs = vec![0.0; p];
-    for ((row, weight), score) in design.iter().zip(weights).zip(scores) {
+    for (row, weight) in design.iter().zip(weights) {
         for i in 0..p {
-            rhs[i] += row[i] * score;
             for j in 0..=i {
                 lower[i][j] += row[i] * weight * row[j];
             }
@@ -183,6 +184,21 @@ fn scoring_step(design: &[Vec<f64>], weights: &[f64], scores: &[f64]) -> Option<
                 lower[i][j] = residual / lower[j][j];
             }
         }
+    }
+    Some(lower)
+}
+
+/// Solve (X'WX) step = X' score using a Cholesky factorization.
+fn scoring_step(design: &[Vec<f64>], weights: &[f64], scores: &[f64]) -> Option<Vec<f64>> {
+    let lower = fisher_cholesky(design, weights)?;
+    let p = lower.len();
+    let mut rhs = vec![0.0; p];
+    for (row, score) in design.iter().zip(scores) {
+        for i in 0..p {
+            rhs[i] += row[i] * score;
+        }
+    }
+    for i in 0..p {
         rhs[i] = (rhs[i] - dot(&lower[i][..i], &rhs[..i])) / lower[i][i];
     }
     for i in (0..p).rev() {
@@ -294,21 +310,6 @@ fn fit(x: &[Vec<f64>], y: &[f64], offsets: &[f64], dispersion: f64) -> Option<Fi
     None
 }
 
-/// Moment estimate using Poisson residuals after fitting the full design.
-/// Correct the Pearson statistic by its residual degrees of freedom.
-fn estimate_dispersion(design: &ModelDesign, y: &[f64]) -> Option<f64> {
-    let fit = fit(&design.full, y, &design.offsets, 0.0)?;
-    let chi_square: f64 = y
-        .iter()
-        .zip(fit.means)
-        .map(|(&y, mean)| (y - mean).powi(2) / mean)
-        .sum();
-    let df = design.residual_df() as f64;
-    let mean = y.iter().sum::<f64>() / y.len() as f64;
-    let estimate = (chi_square / df - 1.0) / mean;
-    estimate.is_finite().then_some(estimate.max(MIN_DISPERSION))
-}
-
 /// Survival function of chi-square with one degree of freedom, Q(1/2, x/2).
 /// Use a convergent lower-tail series for small x and a continued fraction
 /// for the upper tail to retain small p-values.
@@ -351,11 +352,28 @@ fn chi_square_tail(statistic: f64) -> f64 {
     }
 }
 
+struct Estimate {
+    log2_change: f64,
+    likelihood_ratio: f64,
+    statistic: f64,
+    quasi_dispersion: Option<f64>,
+    p: f64,
+}
+
 struct RowResult {
     feature: usize,
     dispersion: f64,
-    estimate: Option<(f64, f64, f64)>,
+    estimate: Option<Estimate>,
+    boundary: bool,
     adjusted: f64,
+}
+
+fn all_zero_condition(comparison: &Comparison<'_>, response: &[f64]) -> bool {
+    let mut positive = [false; 2];
+    for (row, &value) in comparison.rows.iter().zip(response) {
+        positive[usize::from(row.treated)] |= value > 0.0;
+    }
+    !positive.into_iter().all(|value| value)
 }
 
 pub(super) fn write_analysis(
@@ -372,53 +390,100 @@ pub(super) fn write_analysis(
         .filter_map(|(feature, &keep)| keep.then_some(feature))
         .collect();
     let mut response = vec![0.0; comparison.rows.len()];
+    let method = options.nb_test.unwrap_or(if options.dispersion.is_some() {
+        NbTest::Lrt
+    } else {
+        NbTest::QuasiLikelihood
+    });
+    let df = design.residual_df() as f64;
     let mut dispersions = Vec::new();
+    let mut abundances = Vec::new();
     if options.dispersion.is_none() {
         for &feature in &features {
             counts.fill(feature, &mut response)?;
-            dispersions.push(estimate_dispersion(&design, &response));
+            let rates = || {
+                response
+                    .iter()
+                    .zip(&design.offsets)
+                    .filter(|&(&count, _)| count > 0.0)
+                    .map(|(&count, &offset)| count.ln() - offset)
+            };
+            let maximum = rates().fold(f64::NEG_INFINITY, f64::max);
+            let scaled_total = rates().map(|rate| (rate - maximum).exp()).sum::<f64>();
+            abundances.push(maximum + (scaled_total / response.len() as f64).ln());
+            let estimate = if all_zero_condition(comparison, &response) {
+                None
+            } else {
+                match options.nb_dispersion {
+                    DispersionMethod::Pearson => dispersion::pearson(&design, &response),
+                    DispersionMethod::CoxReid => dispersion::cox_reid(&design, &response),
+                }
+            };
+            dispersions.push(estimate);
+        }
+        if dispersions.iter().all(Option::is_none) {
+            return Err(invalid(
+                "no feature dispersion estimates are available. Use a justified fixed dispersion or review the count and design filters.",
+            ));
         }
     }
-    let mut usable: Vec<_> = dispersions.iter().flatten().copied().collect();
-    usable.sort_unstable_by(f64::total_cmp);
-    let middle = usable.len() / 2;
-    let prior = match usable.as_slice() {
-        [] => MIN_DISPERSION,
-        _ if usable.len() % 2 == 1 => usable[middle],
-        _ => (0.5 * usable[middle - 1]) + (0.5 * usable[middle]),
-    };
-    let df = design.residual_df() as f64;
+    let trend = dispersion::trend(&abundances, &dispersions);
     let mut rows = Vec::with_capacity(features.len());
     for (index, feature) in features.into_iter().enumerate() {
         counts.fill(feature, &mut response)?;
-        let dispersion = options.dispersion.unwrap_or_else(|| {
-            dispersions[index].map_or(prior, |estimate| {
+        let dispersion = options.dispersion.unwrap_or_else(|| match method {
+            NbTest::QuasiLikelihood => trend[index],
+            NbTest::Lrt => dispersions[index].map_or(trend[index], |estimate| {
                 let weight = df / (df + PRIOR_DF);
-                (weight * estimate.ln() + (1.0 - weight) * prior.ln()).exp()
-            })
+                (weight * estimate.ln() + (1.0 - weight) * trend[index].ln()).exp()
+            }),
         });
-        let estimate = fit(&design.full, &response, &design.offsets, dispersion)
-            .zip(fit(&design.null, &response, &design.offsets, dispersion))
-            .and_then(|(full, null)| {
-                let statistic = null.deviance - full.deviance;
-                let tolerance = 1e-7 * (1.0 + null.deviance);
-                (statistic >= -tolerance).then(|| {
-                    let statistic = statistic.max(0.0);
+        let boundary = all_zero_condition(comparison, &response);
+        let estimate = if boundary {
+            // A zero condition drives its coefficient to infinity under the log link.
+            // Preserve the hypothesis and report why no finite coefficient exists.
+            None
+        } else {
+            fit(&design.full, &response, &design.offsets, dispersion)
+                .zip(fit(&design.null, &response, &design.offsets, dispersion))
+                .and_then(|(full, null)| {
+                    let ratio = null.deviance - full.deviance;
+                    let tolerance = 1e-7 * (1.0 + null.deviance);
+                    if ratio < -tolerance {
+                        return None;
+                    }
+                    let ratio = ratio.max(0.0);
                     let log2_change = full.coefficients.last().expect("treatment coefficient")
                         / std::f64::consts::LN_2;
-                    (log2_change, statistic, chi_square_tail(statistic))
+                    let quasi_dispersion = (method == NbTest::QuasiLikelihood)
+                        .then(|| ((full.deviance + PRIOR_DF) / (df + PRIOR_DF)).max(1.0));
+                    let statistic = ratio / quasi_dispersion.unwrap_or(1.0);
+                    let p = match method {
+                        NbTest::Lrt => chi_square_tail(statistic),
+                        NbTest::QuasiLikelihood => {
+                            f_distribution::upper_tail(statistic, df + PRIOR_DF)
+                        }
+                    };
+                    Some(Estimate {
+                        log2_change,
+                        likelihood_ratio: ratio,
+                        statistic,
+                        quasi_dispersion,
+                        p,
+                    })
                 })
-            });
+        };
         rows.push(RowResult {
             feature,
             dispersion,
             estimate,
+            boundary,
             adjusted: 1.0,
         });
     }
 
     let mut order: Vec<_> = (0..rows.len()).collect();
-    let p_value = |row: &RowResult| row.estimate.map_or(1.0, |(_, _, p)| p);
+    let p_value = |row: &RowResult| row.estimate.as_ref().map_or(1.0, |estimate| estimate.p);
     order.sort_unstable_by(|&l, &r| p_value(&rows[l]).total_cmp(&p_value(&rows[r])));
     let hypotheses = order.len() as f64;
     let mut adjusted = 1.0_f64;
@@ -433,26 +498,55 @@ pub(super) fn write_analysis(
             "negative binomial model did not converge for any retained feature",
         ));
     }
+    let boundary = rows.iter().filter(|row| row.boundary).count();
+    let method_name = match method {
+        NbTest::Lrt => "lrt",
+        NbTest::QuasiLikelihood => "quasi-likelihood",
+    };
+    let test_df = if method == NbTest::QuasiLikelihood {
+        (df + PRIOR_DF).to_string()
+    } else {
+        "NA".to_owned()
+    };
     eprintln!(
-        "Negative binomial GLM tested {} features. Nonconverged fits: {failures}. Residual degrees of freedom: {df}.",
-        rows.len()
+        "Negative binomial GLM used {method_name} for {} features. Boundary fits: {boundary}. Nonconverged fits: {}. Residual degrees of freedom: {df}.",
+        rows.len(),
+        failures - boundary
     );
+    if options.dispersion.is_none() || method == NbTest::QuasiLikelihood {
+        eprintln!(
+            "Experimental dispersion or quasi-likelihood inference. Calibrate error rates on assay-matched replicates before drawing biological conclusions."
+        );
+    }
     writeln!(
         writer,
-        "feature_id\tlog2_rate_ratio\tdispersion\tlikelihood_ratio\tp_value\tq_value\tfit_status"
+        "feature_id\tlog2_rate_ratio\tdispersion\tlikelihood_ratio\tp_value\tq_value\tfit_status\tnb_test\ttest_statistic\tquasi_dispersion\tdenominator_df"
     )?;
     for row in rows {
         let id = &comparison.matrix.features()[row.feature].id;
-        if let Some((log2_change, statistic, p)) = row.estimate {
+        if let Some(estimate) = row.estimate {
+            let quasi = estimate
+                .quasi_dispersion
+                .map_or_else(|| "NA".to_owned(), |x| x.to_string());
             writeln!(
                 writer,
-                "{id}\t{log2_change}\t{}\t{statistic}\t{p}\t{}\tconverged",
-                row.dispersion, row.adjusted
+                "{id}\t{}\t{}\t{}\t{}\t{}\tconverged\t{method_name}\t{}\t{quasi}\t{test_df}",
+                estimate.log2_change,
+                row.dispersion,
+                estimate.likelihood_ratio,
+                estimate.p,
+                row.adjusted,
+                estimate.statistic
             )?;
         } else {
+            let status = if row.boundary {
+                "boundary-all-zero-condition"
+            } else {
+                "nonconverged"
+            };
             writeln!(
                 writer,
-                "{id}\tNA\t{}\tNA\tNA\tNA\tnonconverged",
+                "{id}\tNA\t{}\tNA\tNA\tNA\t{status}\t{method_name}\tNA\tNA\t{test_df}",
                 row.dispersion
             )?;
         }

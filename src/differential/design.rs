@@ -21,6 +21,21 @@ pub enum DifferentialMethod {
     NegativeBinomial,
 }
 
+/// Dispersion estimator used when a fixed value is absent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum DispersionMethod {
+    #[default]
+    Pearson,
+    CoxReid,
+}
+
+/// The reference distribution used to test the NB condition effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum NbTest {
+    Lrt,
+    QuasiLikelihood,
+}
+
 /// CLI options shared by the differential methods.
 #[derive(Args, Clone, Debug, Default)]
 pub struct DifferentialDesign {
@@ -63,7 +78,13 @@ pub struct DifferentialDesign {
     /// One stable peak ID per line for estimating library exposures.
     #[arg(long)]
     pub normalization_features: Option<PathBuf>,
-    /// Fixed NB2 dispersion. By default estimate and shrink feature dispersions.
+    /// NB test. Defaults to QL with estimated dispersion and LRT with fixed dispersion.
+    #[arg(long, value_enum)]
+    pub nb_test: Option<NbTest>,
+    /// Feature dispersion estimator for the NB model.
+    #[arg(long, value_enum, default_value = "pearson")]
+    pub nb_dispersion: DispersionMethod,
+    /// Fixed NB2 dispersion. By default estimate and moderate feature dispersions.
     #[arg(long)]
     pub dispersion: Option<f64>,
 }
@@ -146,7 +167,9 @@ impl<'a> Comparison<'a> {
             && (design.paired
                 || design.batch_column.is_some()
                 || !design.covariate.is_empty()
-                || design.dispersion.is_some())
+                || design.dispersion.is_some()
+                || design.nb_test.is_some()
+                || design.nb_dispersion != DispersionMethod::Pearson)
         {
             return Err(invalid(
                 "pairing, batch adjustment, covariates, and dispersion require --method negative-binomial",
@@ -158,6 +181,11 @@ impl<'a> Comparison<'a> {
         {
             return Err(invalid(
                 "external exposures cannot be combined with normalization features or size factors",
+            ));
+        }
+        if design.dispersion.is_some() && design.nb_dispersion != DispersionMethod::Pearson {
+            return Err(invalid(
+                "fixed NB dispersion conflicts with a dispersion estimator",
             ));
         }
         if design.dispersion.is_some_and(|value| {
