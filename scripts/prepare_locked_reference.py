@@ -83,7 +83,22 @@ def genes_from_gtf(path, lengths, output):
     return len(gene_ids)
 
 
-def prepare(lock, entry_key, output):
+def portable_directory(lock, resolved_path):
+    """Resolve the artifact layout produced by kira-bm bundle export."""
+    parts = resolved_path.split("/")
+    if (parts[:2] != [".kira-bm", "ensembl"] or len(parts) < 3
+            or any(not part or part.startswith(".") or "\\" in part or ":" in part
+                   for part in parts[1:])):
+        raise ValueError("Invalid Ensembl path in the portable bundle lock")
+    source = lock.parent
+    for part in ("artifacts", *parts[1:]):
+        source /= part
+        if source.is_symlink():
+            raise ValueError("Symbolic link in the portable bundle path")
+    return source
+
+
+def prepare(lock, entry_key, output, portable=False):
     data = json.loads(lock.read_text(encoding="utf-8"))
     if data.get("schema_version") != 1:
         raise ValueError("Unsupported kira-bm lock schema")
@@ -94,7 +109,10 @@ def prepare(lock, entry_key, output):
     if (entry_key != key or entry.get("dataset_type") != "ensembl"
             or entry.get("kind") != "directory" or entry.get("algorithm") != "sha256"):
         raise ValueError("Expected a locked Ensembl directory with a SHA-256 digest")
-    source = (lock.parent / entry["resolved_path"]).resolve(strict=True)
+    if portable:
+        source = portable_directory(lock, entry["resolved_path"])
+    else:
+        source = (lock.parent / entry["resolved_path"]).resolve(strict=True)
     required = ("genome.fa.gz", "annotation.gtf.gz")
     if not source.is_dir() or any(
         not (source / name).is_file() or (source / name).is_symlink() for name in required
@@ -145,8 +163,10 @@ if __name__ == "__main__":
     parser.add_argument("lock", type=Path)
     parser.add_argument("entry", help="Ensembl lock entry key")
     parser.add_argument("output", type=Path)
+    parser.add_argument("--portable-bundle", action="store_true",
+                        help="Read payload files from a kira-bm bundle export's artifacts directory")
     args = parser.parse_args()
     try:
-        prepare(args.lock, args.entry, args.output)
+        prepare(args.lock, args.entry, args.output, portable=args.portable_bundle)
     except (OSError, ValueError, KeyError) as exc:
         parser.exit(1, f"{parser.prog}: {exc}\n")

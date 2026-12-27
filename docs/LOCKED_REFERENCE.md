@@ -47,3 +47,26 @@ annotation extends beyond the FASTA.
 ~~~sh
 python3 -B scripts/check_locked_reference.py target/debug/kira-atac
 ~~~
+
+## Portable exports
+
+`kira-bm bundle export` places reference bytes in `artifacts/ensembl/`.
+The exported lock retains project-relative paths for later restoration.
+Use `--portable-bundle` to resolve the selected entry against the exported
+layout. No import into the shared cache is required.
+
+~~~sh
+kira-bm bundle export reference-bundle --key 'ensembl:homo_sapiens@116'
+python3 -B scripts/prepare_locked_reference.py --portable-bundle \
+  reference-bundle/kira-bm.lock 'ensembl:homo_sapiens@116' verified-reference
+~~~
+
+The regression checks `kira-bm` 0.4.0 verify, bundle export, bundle import
+and offline locked restoration on a synthetic reference. Preparation from
+the export and from the project produces the same files byte for byte.
+Modified FASTA data, path traversal and symlinked artifact roots are
+rejected before publishing any output.
+
+~~~sh
+python3 -B scripts/check_portable_reference.py --kira-bm "$(command -v kira-bm)"
+~~~
