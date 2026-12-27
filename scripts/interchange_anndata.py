@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import struct
 import sys
 
 import numpy as np
@@ -14,6 +15,46 @@ from scipy import sparse
 
 MANIFEST = "matrix_metadata.json"
 UINT32_MAX = np.iinfo(np.uint32).max
+PIPE_TAG = b"KACSC01\0"
+PIPE_HEADER = struct.Struct("<8sQQQ")
+
+
+def read_array(stream, length, dtype):
+    values = np.empty(length, dtype=dtype)
+    pending = memoryview(values).cast("B")
+    while pending:
+        count = stream.readinto(pending)
+        if not count:
+            raise ValueError("truncated sparse transport frame")
+        pending = pending[count:]
+    return values
+
+
+def read_frame(stream, max_entries, max_axis, dtype):
+    header = stream.read(PIPE_HEADER.size)
+    if len(header) != PIPE_HEADER.size:
+        raise ValueError("truncated sparse transport header")
+    tag, rows, cols, nnz = PIPE_HEADER.unpack(header)
+    validated_shape((rows, cols), max_axis)
+    if tag != PIPE_TAG or nnz > max_entries or rows > UINT32_MAX:
+        raise ValueError("invalid sparse transport header")
+    offsets = read_array(stream, cols + 1, "<u8")
+    indices = read_array(stream, nnz, "<u4")
+    data = read_array(stream, nnz, dtype)
+    return sparse.csc_matrix((data, indices, offsets), shape=(rows, cols))
+
+
+def write_frame(stream, matrix):
+    matrix = matrix.tocsc()
+    if matrix.shape[0] > UINT32_MAX:
+        raise ValueError("peak count exceeds the sparse transport row limit")
+    stream.write(PIPE_HEADER.pack(PIPE_TAG, *matrix.shape, matrix.nnz))
+    chunk = 65536
+    for array, dtype in [(matrix.indptr, "<u8"), (matrix.indices, "<u4"), (matrix.data, "<u8")]:
+        for start in range(0, len(array), chunk):
+            stream.write(array[start:start + chunk].astype(dtype, copy=False))
+    stream.flush()
+
 
 
 def validated_shape(shape, max_axis):
@@ -106,7 +147,7 @@ def lsi_table(path, key, labels, digest):
     return values
 
 
-def write_ann(args, matrix, columns, features, manifest):
+def write_ann(args, matrix, columns, features, manifest, tfidf):
     import anndata as ad
     import pandas as pd
 
@@ -126,16 +167,15 @@ def write_ann(args, matrix, columns, features, manifest):
             column = f"{field}_id"
             if column not in obs:
                 obs[column] = sources[0][field]
-    tfidf_path = args.transport / "tfidf.npz"
     counts = matrix.T.tocsr()
     x = counts
-    if tfidf_path.exists():
-        x = sparse.load_npz(tfidf_path).T.tocsr()
+    if tfidf is not None:
+        x = tfidf.T.tocsr()
         if x.shape != counts.shape or x.data.dtype.kind != "f" or not np.isfinite(x.data).all():
             raise ValueError("invalid TF-IDF layer")
     result = ad.AnnData(X=x, obs=obs, var=var)
     result.layers["counts"] = counts
-    if tfidf_path.exists():
+    if tfidf is not None:
         result.layers["tfidf"] = x
     if args.lsi:
         lineage = (args.transport / "lsi_metadata.json").read_text(encoding="utf-8")
@@ -327,26 +367,33 @@ def main():
     parser.add_argument("--obs", type=Path)
     parser.add_argument("--lsi", type=Path)
     parser.add_argument("--use-x", action="store_true")
+    parser.add_argument("--tfidf", action="store_true")
     args = parser.parse_args()
     if args.direction == "export":
         axes = json.loads((args.transport / "axes.json").read_text(encoding="utf-8"))
         columns, features = axes["columns"], axes["features"]
-        counts = counts_matrix(sparse.load_npz(args.transport / "counts.npz"), args.max_entries, args.max_axis)
+        counts_frame = read_frame(sys.stdin.buffer, args.max_entries, args.max_axis, "<u8")
+        counts = counts_matrix(counts_frame, args.max_entries, args.max_axis)
+        tfidf = read_frame(sys.stdin.buffer, args.max_entries, args.max_axis, "<f8") if args.tfidf else None
+        if sys.stdin.buffer.read(1):
+            raise ValueError("unexpected bytes after sparse transport frames")
         validate_axes(columns, features, counts.shape)
         path = args.transport / MANIFEST
         manifest = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-        writer = write_tenx if args.format == "10x-h5" else write_ann
-        writer(args, counts, columns, features, manifest)
+        if args.format == "10x-h5":
+            write_tenx(args, counts, columns, features, manifest)
+        else:
+            write_ann(args, counts, columns, features, manifest, tfidf)
     else:
         reader = read_tenx if args.format == "10x-h5" else read_ann
         counts, columns, features, manifest = reader(args)
         validate_axes(columns, features, counts.shape)
-        sparse.save_npz(args.transport / "counts.npz", counts, compressed=False)
         (args.transport / "axes.json").write_text(
             json.dumps({"columns": columns, "features": features}), encoding="utf-8"
         )
         if manifest is not None:
             (args.transport / MANIFEST).write_text(manifest, encoding="utf-8")
+        write_frame(sys.stdout.buffer, counts)
 
 
 if __name__ == "__main__":

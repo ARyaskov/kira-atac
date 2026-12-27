@@ -29,8 +29,10 @@ sidecars and matrix manifest for provenance-sensitive analyses.
 Supply an existing Python environment with AnnData, NumPy, SciPy, pandas,
 h5py and Zarr through `--python`. Tested versions are AnnData 0.14.0,
 SciPy 1.18.1, h5py 3.16.0 and Zarr 3.5.0. The Rust binary embeds the
-adapter. Matrix data and ordered axes cross into the adapter through
-temporary NPZ and JSON in the destination filesystem.
+adapter. Raw and normalized sparse arrays cross the process boundary
+through a bounded binary pipe. The adapter validates dimensions before
+reading array payloads. Ordered axes and provenance use JSON sidecars.
+The requested external file is staged next to its destination.
 
 ```sh
 kira-atac interchange --from kira-mex --to h5ad --input peaks.mex \

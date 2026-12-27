@@ -3,13 +3,13 @@ use std::{
     fs::{self, File},
     io::{BufRead, BufReader, BufWriter, Cursor, Read, Write},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command, Stdio},
 };
 
 use clap::{Args, ValueEnum};
 use kira_matrix::{
-    DuplicatePolicy, Layout, MeasurementValidator, Shape, SparseMatrix, TypedSparseMatrix,
-    ZeroPolicy,
+    DuplicatePolicy, Layout, MeasurementValidator, Shape, SparseMatrix, SparseView,
+    TypedSparseMatrix, ZeroPolicy,
     market::{self, MarketMatrix, MarketOptions},
     npz::{self, NpzLimits, NpzStorage},
 };
@@ -121,6 +121,15 @@ impl Axes {
             .to_layout(Layout::Csc)
             .map_err(numeric_error)?;
         let (offsets, indices, values) = sparse.into_parts();
+        self.into_csc(offsets, indices, values)
+    }
+
+    fn into_csc(
+        self,
+        offsets: Vec<u64>,
+        indices: Vec<u32>,
+        values: Vec<u64>,
+    ) -> Result<AccessibilityMatrix> {
         let features = self
             .features
             .into_iter()
@@ -302,13 +311,86 @@ fn standalone_export(options: &Interchange, matrix: &AccessibilityMatrix) -> Res
 const ADAPTER: &str = include_str!("../scripts/interchange_anndata.py");
 const MANIFEST: &str = "matrix_metadata.json";
 
+// Private little-endian pipe protocol. A frame contains its shape, number of
+// entries, the CSC pointer and row arrays, and one typed value array.
+const PIPE_TAG: &[u8; 8] = b"KACSC01\0";
+
+fn write_frame<T: kira_matrix::Value>(
+    sink: &mut impl Write,
+    view: SparseView<'_, T>,
+    encode: impl Fn(T) -> [u8; 8],
+) -> Result<()> {
+    sink.write_all(PIPE_TAG)?;
+    for value in [
+        view.shape().rows,
+        view.shape().cols,
+        view.data().len() as u64,
+    ] {
+        sink.write_all(&value.to_le_bytes())?;
+    }
+    for &value in view.indptr() {
+        sink.write_all(&value.to_le_bytes())?;
+    }
+    for &value in view.indices() {
+        sink.write_all(&value.to_le_bytes())?;
+    }
+    for &value in view.data() {
+        sink.write_all(&encode(value))?;
+    }
+    Ok(())
+}
+
+fn read_word<const N: usize, T>(
+    source: &mut impl Read,
+    decode: impl Fn([u8; N]) -> T,
+) -> Result<T> {
+    let mut bytes = [0; N];
+    source.read_exact(&mut bytes)?;
+    Ok(decode(bytes))
+}
+
+type CountFrame = (usize, usize, Vec<u64>, Vec<u32>, Vec<u64>);
+
+fn read_counts_frame(
+    source: &mut impl Read,
+    max_axis: usize,
+    max_entries: usize,
+) -> Result<CountFrame> {
+    if read_word(source, |bytes: [u8; 8]| bytes)? != *PIPE_TAG {
+        return Err(invalid("invalid sparse transport frame"));
+    }
+    let mut dimension = |bound| -> Result<usize> {
+        usize::try_from(read_word(source, u64::from_le_bytes)?)
+            .ok()
+            .filter(|&value| value <= bound)
+            .ok_or_else(|| invalid("sparse transport dimension exceeds limit"))
+    };
+    let rows = dimension(max_axis.min(u32::MAX as usize))?;
+    let cols = dimension(max_axis.min(usize::MAX - 1))?;
+    let nnz = dimension(max_entries)?;
+    let offsets = (0..cols + 1)
+        .map(|_| read_word(source, u64::from_le_bytes))
+        .collect::<Result<_>>()?;
+    let indices = (0..nnz)
+        .map(|_| read_word(source, u32::from_le_bytes))
+        .collect::<Result<_>>()?;
+    let values = (0..nnz)
+        .map(|_| read_word(source, u64::from_le_bytes))
+        .collect::<Result<_>>()?;
+    if source.read(&mut [0])? != 0 {
+        return Err(invalid("unexpected bytes after sparse transport frame"));
+    }
+    Ok((rows, cols, offsets, indices, values))
+}
+
 fn python(
     options: &Interchange,
     direction: &str,
     format: Format,
     transport: &Path,
     external: &Path,
-) -> Result<()> {
+    tfidf: bool,
+) -> Result<Child> {
     let mut cmd = Command::new(&options.python);
     cmd.args(["-I", "-c", ADAPTER, direction, format.annotated_name()])
         .arg(transport)
@@ -323,12 +405,24 @@ fn python(
     if options.use_x {
         cmd.arg("--use-x");
     }
-    let status = cmd.status().map_err(|error| {
+    if tfidf {
+        cmd.arg("--tfidf");
+    }
+    if direction == "export" {
+        cmd.stdin(Stdio::piped()).stdout(Stdio::null());
+    } else {
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped());
+    }
+    cmd.spawn().map_err(|error| {
         invalid(format!(
             "could not launch interchange Python {}: {error}",
             options.python.display()
         ))
-    })?;
+    })
+}
+
+fn wait_python(mut child: Child) -> Result<()> {
+    let status = child.wait()?;
     if !status.success() {
         return Err(invalid(format!(
             "matrix interchange adapter failed ({status})"
@@ -347,11 +441,29 @@ fn copy_optional(source: PathBuf, target: PathBuf) -> Result<()> {
 
 fn annotated_import(options: &Interchange) -> Result<AccessibilityMatrix> {
     let tmp = tempfile::tempdir_in(parent(&options.out))?;
-    python(options, "import", options.from, tmp.path(), &options.input)?;
+    let mut child = python(
+        options,
+        "import",
+        options.from,
+        tmp.path(),
+        &options.input,
+        false,
+    )?;
+    let frame = {
+        let mut pipe = BufReader::new(child.stdout.take().expect("piped matrix output"));
+        read_counts_frame(&mut pipe, options.max_axis, options.max_entries)
+    };
+    wait_python(child)?;
+    let (rows, cols, offsets, indices, values) = frame?;
     let axes: Axes =
         serde_json::from_reader(BufReader::new(File::open(tmp.path().join("axes.json"))?))
             .map_err(numeric_error)?;
-    let mut result = axes.into_matrix(npz_counts(&tmp.path().join("counts.npz"), options)?)?;
+    if rows != axes.features.len() || cols != axes.columns.len() {
+        return Err(invalid(
+            "matrix shape disagrees with ordered peak and barcode axes",
+        ));
+    }
+    let mut result = axes.into_csc(offsets, indices, values)?;
     result.provenance = provenance::read(
         tmp.path(),
         result.features(),
@@ -410,20 +522,8 @@ fn annotated_export(options: &Interchange, matrix: &AccessibilityMatrix) -> Resu
     let mut writer = BufWriter::new(File::create(tmp.path().join("axes.json"))?);
     serde_json::to_writer(&mut writer, &Axes::capture(matrix)).map_err(numeric_error)?;
     writer.flush()?;
-    npz::write_npz(
-        File::create(tmp.path().join("counts.npz"))?,
-        matrix.view(),
-        NpzStorage::Csc,
-    )
-    .map_err(numeric_error)?;
     copy_optional(options.input.join(MANIFEST), tmp.path().join(MANIFEST))?;
-    if let (Some(path), Some(normalized)) = (&options.tfidf, normalized) {
-        npz::write_npz(
-            File::create(tmp.path().join("tfidf.npz"))?,
-            normalized.view(),
-            NpzStorage::Csc,
-        )
-        .map_err(numeric_error)?;
+    if let Some(path) = &options.tfidf {
         copy_optional(path.join(MANIFEST), tmp.path().join("tfidf_metadata.json"))?;
         copy_optional(
             path.join("tfidf_parameters.tsv"),
@@ -431,7 +531,25 @@ fn annotated_export(options: &Interchange, matrix: &AccessibilityMatrix) -> Resu
         )?;
     }
     let staged = tmp.path().join("output");
-    python(options, "export", options.to, tmp.path(), &staged)?;
+    let mut child = python(
+        options,
+        "export",
+        options.to,
+        tmp.path(),
+        &staged,
+        normalized.is_some(),
+    )?;
+    let transfer = (|| -> Result<()> {
+        let mut pipe = BufWriter::new(child.stdin.take().expect("piped matrix input"));
+        write_frame(&mut pipe, matrix.view(), u64::to_le_bytes)?;
+        if let Some(ref tfidf) = normalized {
+            write_frame(&mut pipe, tfidf.view(), f64::to_le_bytes)?;
+        }
+        pipe.flush()?;
+        Ok(())
+    })();
+    wait_python(child)?;
+    transfer?;
     if options.to == Format::Zarr {
         fs::rename(&staged, &options.out)?;
     } else {
@@ -460,5 +578,35 @@ pub fn convert(options: Interchange) -> Result<()> {
         standalone_export(&options, &matrix)
     } else {
         annotated_export(&options, &matrix)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pipe_frames_preserve_exact_counts_and_reject_bad_lengths() -> Result<()> {
+        let matrix: SparseMatrix<u64> = SparseMatrix::new(
+            Shape::new(3, 2),
+            Layout::Csc,
+            vec![0, 2, 2],
+            vec![0, 2],
+            vec![(1u64 << 53) + 1, u64::MAX],
+        )
+        .map_err(numeric_error)?;
+        let mut encoded = Vec::new();
+        write_frame(&mut encoded, matrix.view(), u64::to_le_bytes)?;
+        let (r, c, offsets, indices, values) = read_counts_frame(&mut encoded.as_slice(), 3, 2)?;
+        assert_eq!((r, c), (3, 2));
+        assert_eq!(offsets, [0, 2, 2]);
+        assert_eq!(indices, [0, 2]);
+        assert_eq!(values, [(1u64 << 53) + 1, u64::MAX]);
+        assert!(read_counts_frame(&mut encoded.as_slice(), 2, 2).is_err());
+        assert!(read_counts_frame(&mut encoded.as_slice(), 3, 1).is_err());
+        assert!(read_counts_frame(&mut &encoded[..encoded.len() - 1], 3, 2).is_err());
+        encoded.push(0);
+        assert!(read_counts_frame(&mut encoded.as_slice(), 3, 2).is_err());
+        Ok(())
     }
 }
