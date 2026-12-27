@@ -72,3 +72,39 @@ python scripts/check_peak_count_split.py target/debug/kira-atac pbmc_unsorted_10
 - [10x cell calling](https://www.10xgenomics.com/support/software/cell-ranger-atac/latest/algorithms-overview/algorithms-overview)
 - [ARC metrics](https://cf.10xgenomics.com/samples/cell-arc/2.0.0/pbmc_unsorted_10k/pbmc_unsorted_10k_per_barcode_metrics.csv)
 - [ARC raw matrix](https://cf.10xgenomics.com/samples/cell-arc/2.0.0/pbmc_unsorted_10k/pbmc_unsorted_10k_raw_feature_bc_matrix.h5)
+
+## Independent retention threshold and thinning
+
+`call-cells --min-frip` applies the same fragment-body QC filter as
+`run`. It changes `retained` after selection and leaves `called_cell`,
+the fitted threshold, and empirical ranks unchanged. Use `retained`
+when transferring the filtered set. This feature requires a threshold
+specified for the assay and peak universe.
+
+`scripts/check_cell_dilution.py` adds 484 simulated ambient barcodes
+to the full PBMC v1.1 table. Each has the depth of a producer-labelled
+cell and independent peak-hit probability 0.02. The test thins hits
+and misses independently and refits the split without labels. It
+checks every retained barcode against exact integer arithmetic for a
+prespecified FRiP threshold of 0.1. Positives lost during thinning still
+count toward the denominator.
+
+| Retained depth | Minimum hits | Producer positives retained / 484 | Simulated ambient calls / 484 | Simulated ambient retained | Producer negatives retained |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 100% | 164 | 482 | 398 | 0 | 214 |
+| 50% | 148 | 482 | 303 | 0 | 147 |
+| 25% | 316 | 479 | 4 | 0 | 57 |
+| 10% | 182 | 474 | 3 | 0 | 44 |
+| 5% | 109 | 471 | 3 | 0 | 37 |
+| 1% | Unsupported | NA | NA | NA | NA |
+
+A high-depth background can move the split and produce many false calls.
+The nonmonotonic thresholds reflect changes in the fitted populations.
+The simulated ambient profile is deliberately distinct from the cell
+profile. More heterogeneous real backgrounds may survive this filter.
+These are single-seed stress tests and do not establish a universal
+FRiP cutoff.
+
+~~~sh
+python scripts/check_cell_dilution.py target/debug/kira-atac v11.singlecell.csv
+~~~

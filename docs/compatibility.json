@@ -285,6 +285,7 @@
         "--max-temp-bytes",
         "--max-workers",
         "--memory-budget",
+        "--min-frip",
         "--out",
         "--peak-count-split",
         "--peaks",

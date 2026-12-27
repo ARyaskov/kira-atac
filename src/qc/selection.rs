@@ -23,6 +23,9 @@ pub struct CallingPolicy {
     /// Exploratory log peak-count separation without significance testing.
     #[arg(long)]
     pub peak_count_split: bool,
+    /// Minimum fragment-body FRiP for retention after calling.
+    #[arg(long)]
+    pub min_frip: Option<f64>,
     #[arg(long, requires = "background_barcodes")]
     pub cell_call_max_q: Option<f64>,
     #[arg(long, requires = "background_barcodes")]
@@ -168,6 +171,7 @@ fn call_totals(
     let filters = CellFilters {
         background_barcodes: policy.background_barcodes.clone(),
         peak_count_split: policy.peak_count_split,
+        min_frip: policy.min_frip,
         cell_call_max_q: policy.cell_call_max_q,
         cell_call_depth_bins_per_octave: policy.cell_call_depth_bins_per_octave,
         cell_call_exact_depth: policy.cell_call_exact_depth,

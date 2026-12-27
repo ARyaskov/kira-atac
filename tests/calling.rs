@@ -517,3 +517,45 @@ fn split_rejects_ambiguous_and_inconsistent_counts_before_publication() {
     run(&good.replace("\t1000\n", "\t10\n"));
     run(&good.lines().take(39).collect::<Vec<_>>().join("\n"));
 }
+
+#[test]
+fn retention_gate_keeps_high_depth_background_separate_from_candidate_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut body = "barcode\tfragments\tfragments_in_peaks\n".to_owned();
+    for i in 0..20 {
+        body.push_str(&format!(
+            "low{i}\t10\t10\ncell{i}\t10000\t1000\nambient{i}\t50000\t1000\n"
+        ));
+    }
+    fs::write(root.join("input"), body).unwrap();
+    let call = |threshold: &str| {
+        Command::new(env!("CARGO_BIN_EXE_kira-atac"))
+            .current_dir(root)
+            .args([
+                "call-cells",
+                "--input",
+                "input",
+                "--barcode-counts",
+                "--peak-count-split",
+                "--min-frip",
+                threshold,
+                "--out",
+                "out",
+            ])
+            .output()
+            .unwrap()
+    };
+    assert!(!call("NaN").status.success());
+    assert!(!root.join("out").exists());
+    assert_success(call("0.1"));
+    let decisions = fs::read_to_string(root.join("out/qc/barcode_decisions.tsv")).unwrap();
+    for row in decisions.lines().skip(1) {
+        let fields: Vec<_> = row.split('\t').collect();
+        assert_eq!(fields[1] == "true", !fields[0].starts_with("low"));
+        assert_eq!(fields[2] == "true", fields[0].starts_with("cell"));
+        if fields[0].starts_with("ambient") {
+            assert_eq!(fields[8], "below_minimum_frip");
+        }
+    }
+}
