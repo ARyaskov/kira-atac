@@ -17,7 +17,7 @@ technical replicates upstream.
 ## Permutation test
 
 This is the default. The statistic is the treated-minus-control mean of
-log2(1 + CPM), with the column total computed from the supplied features.
+log2(1 + CPM), with sample exposures resolved as described below.
 The test assumes exchangeable biological samples. If `batch` is present in
 sample metadata, the permutation test requires the samples to share a batch.
 It prints the lower bound on attainable p-values. For 2 treated and 2 control
@@ -28,6 +28,34 @@ To apply condition-independent filtering, specify `--min-total-count` and
 `--min-nonzero-samples`. These thresholds use only the selected population.
 Feature filtering leaves the library totals unchanged. BH adjustment covers
 the retained hypotheses.
+
+## Library normalization
+
+Both models use total peak counts by default. Supply positive external
+exposures with --exposure-column FIELD, such as independently measured
+library sizes or factors derived from spike-ins. The permutation transform
+uses one million divided by the sample exposure. NB uses the log exposure
+as its offset.
+
+The --normalization flag also accepts tmm and median-ratio. TMM estimates a
+weighted log fold change over shared positive peaks, trims 30 percent from
+each tail of the log-ratio ranks and 5 percent from each tail of the
+average abundance ranks, and centers the factors to geometric mean one.
+The reference is the sample whose relative upper quartile is closest to
+the mean upper quartile. For sparse quartiles it is the sample with the
+largest sum of square roots of counts. A sample with no shared peaks after
+trimming produces an error. The median-ratio convention takes the nth root
+of the product of positive counts for n samples, skips zero counts when
+forming ratios and computes medians on the log scale. Median-ratio
+exposures have the same geometric mean as the original library totals.
+These settings retain relative units. They do not recover absolute global
+changes without assumptions about a stable reference.
+
+Optional --normalization-features PATH supplies one predeclared stable
+peak ID per line for estimating totals or factors. The tested features
+are controlled separately by the analysis filters. Specify external
+exposures or a count-based normalization method, and record the chosen
+exposure and method with --design-out.
 
 ## Export for external analysis
 

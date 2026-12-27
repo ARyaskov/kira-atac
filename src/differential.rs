@@ -24,8 +24,10 @@ use crate::{Error, Result, matrix::AccessibilityMatrix, resampling::PermutationR
 
 mod design;
 mod nb;
+mod size_factors;
 
 pub use design::{DifferentialDesign, DifferentialMethod, analyze};
+pub use size_factors::Normalization;
 
 #[derive(Clone, Copy, Debug)]
 pub struct DifferentialOptions {
@@ -88,7 +90,7 @@ pub fn test(
         ));
     }
     let columns: Vec<_> = (0..conditions.len()).collect();
-    test_selected(matrix, &columns, conditions, None, options)
+    test_selected(matrix, &columns, conditions, None, None, options)
 }
 
 fn test_selected(
@@ -96,6 +98,7 @@ fn test_selected(
     columns: &[usize],
     conditions: &[bool],
     keep: Option<&[bool]>,
+    exposures: Option<&[f64]>,
     options: &DifferentialOptions,
 ) -> Result<Vec<DifferentialResult>> {
     if conditions.len() != columns.len() {
@@ -134,7 +137,7 @@ fn test_selected(
     for (row, (original, _)) in retained.iter().enumerate() {
         dense_row[*original] = Some(row);
     }
-    let values = log_normalize(matrix, columns, &dense_row)?;
+    let values = log_normalize(matrix, columns, &dense_row, exposures)?;
     let mut means = [vec![0.0; retained.len()], vec![0.0; retained.len()]];
     let group_sizes = [control, treated];
     summarize(&values, conditions, group_sizes, &mut means);
@@ -217,20 +220,31 @@ fn log_normalize(
     matrix: &AccessibilityMatrix,
     columns: &[usize],
     dense_row: &[Option<usize>],
+    exposures: Option<&[f64]>,
 ) -> Result<Vec<NormalizedSample>> {
     columns
         .iter()
-        .map(|&column| {
+        .enumerate()
+        .map(|(index, &column)| {
             let (indices, values) = matrix.view().segment(column).expect("selected column");
             // The total includes excluded peaks. Filtering changes the tested family only.
-            let total: u128 = values.iter().copied().map(u128::from).sum();
-            if total == 0 {
+            let exposure = exposures.map_or_else(
+                || values.iter().copied().map(u128::from).sum::<u128>() as f64,
+                |values| values[index],
+            );
+            if exposure == 0.0 {
                 return Err(Error::Invalid(format!(
                     "differential sample {} has zero library total",
                     matrix.barcodes()[column]
                 )));
             }
-            let scale = 1_000_000.0 / total as f64;
+            let scale = 1_000_000.0 / exposure;
+            if !scale.is_finite() || scale == 0.0 {
+                return Err(Error::Invalid(format!(
+                    "differential sample {} has invalid library exposure",
+                    matrix.barcodes()[column]
+                )));
+            }
             Ok(indices
                 .iter()
                 .zip(values)

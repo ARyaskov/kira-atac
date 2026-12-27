@@ -8,7 +8,10 @@ use std::{
 
 use clap::{Args, ValueEnum};
 
-use super::{DifferentialOptions, combinations_within, test_selected, write_tsv};
+use super::{
+    DifferentialOptions, Normalization, combinations_within, size_factors::effective_library_sizes,
+    test_selected, write_tsv,
+};
 use crate::{Error, Result, matrix::AccessibilityMatrix, pseudobulk::Metadata};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -51,9 +54,15 @@ pub struct DifferentialDesign {
     /// Statistical model for the supplied biological replicates.
     #[arg(long, value_enum, default_value = "permutation")]
     pub method: DifferentialMethod,
-    /// Positive sample library size from metadata for the NB offset.
+    /// Positive sample exposure from metadata for either model.
     #[arg(long)]
     pub exposure_column: Option<String>,
+    /// Estimate library exposures from count totals, TMM, or median ratios.
+    #[arg(long, value_enum, default_value = "total-count")]
+    pub normalization: Normalization,
+    /// One stable peak ID per line for estimating library exposures.
+    #[arg(long)]
+    pub normalization_features: Option<PathBuf>,
     /// Fixed NB2 dispersion. By default estimate and shrink feature dispersions.
     #[arg(long)]
     pub dispersion: Option<f64>,
@@ -70,6 +79,7 @@ pub(super) struct Comparison<'a> {
     pub contains_feature: Vec<bool>,
     pub rows: Vec<Sample<'a>>,
     pub covariate_names: &'a [String],
+    normalization: String,
     strata: BTreeMap<&'a str, &'a str>,
 }
 
@@ -136,11 +146,18 @@ impl<'a> Comparison<'a> {
             && (design.paired
                 || design.batch_column.is_some()
                 || !design.covariate.is_empty()
-                || design.exposure_column.is_some()
                 || design.dispersion.is_some())
         {
             return Err(invalid(
-                "pairing, batch adjustment, covariates, exposure, and dispersion require --method negative-binomial",
+                "pairing, batch adjustment, covariates, and dispersion require --method negative-binomial",
+            ));
+        }
+        if design.exposure_column.is_some()
+            && (design.normalization != Normalization::TotalCount
+                || design.normalization_features.is_some())
+        {
+            return Err(invalid(
+                "external exposures cannot be combined with normalization features or size factors",
             ));
         }
         if design.dispersion.is_some_and(|value| {
@@ -318,6 +335,35 @@ impl<'a> Comparison<'a> {
                 options.min_replicates
             )));
         }
+        if design.exposure_column.is_none()
+            && (design.normalization != Normalization::TotalCount
+                || design.normalization_features.is_some())
+        {
+            let exposures = effective_library_sizes(
+                matrix,
+                &columns,
+                design.normalization,
+                design.normalization_features.as_deref(),
+            )?;
+            for (row, exposure) in rows.iter_mut().zip(exposures) {
+                row.exposure = exposure;
+            }
+        }
+        let normalization = design.exposure_column.as_ref().map_or_else(
+            || {
+                let method = design
+                    .normalization
+                    .to_possible_value()
+                    .expect("normalization name");
+                let suffix = if design.normalization_features.is_some() {
+                    ":stable-features"
+                } else {
+                    ""
+                };
+                format!("{}{suffix}", method.get_name())
+            },
+            |name| format!("external:{name}"),
+        );
         let mut row_totals = vec![(0u128, 0usize); matrix.features().len()];
         for column in &columns {
             let (indices, values) = matrix.view().segment(*column).expect("selected column");
@@ -346,6 +392,7 @@ impl<'a> Comparison<'a> {
             contains_feature,
             rows,
             covariate_names: &design.covariate,
+            normalization,
             strata,
         })
     }
@@ -378,11 +425,13 @@ impl<'a> Comparison<'a> {
     fn permutation(&self, options: &DifferentialOptions, writer: &mut dyn Write) -> Result<()> {
         let conditions: Vec<_> = self.rows.iter().map(|row| row.treated).collect();
         let treated = conditions.iter().filter(|&&value| value).count();
+        let exposures: Vec<_> = self.rows.iter().map(|row| row.exposure).collect();
         let results = test_selected(
             self.matrix,
             &self.columns,
             &conditions,
             Some(&self.contains_feature),
+            Some(&exposures),
             options,
         )?;
         let floor = match combinations_within(conditions.len(), treated, options.permutations) {
@@ -405,7 +454,7 @@ impl<'a> Comparison<'a> {
     pub fn write_design(&self, mut writer: impl Write) -> Result<()> {
         write!(
             writer,
-            "group_id\tsample_id\tdonor_id\tcondition\ttreated\tbatch\texposure"
+            "group_id\tsample_id\tdonor_id\tcondition\ttreated\tbatch\texposure\tnormalization"
         )?;
         for name in self.strata.keys() {
             write!(writer, "\tstratum[{name}]")?;
@@ -417,14 +466,15 @@ impl<'a> Comparison<'a> {
         for sample in &self.rows {
             write!(
                 writer,
-                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 sample.group_id,
                 sample.sample_id,
                 sample.donor,
                 sample.condition,
                 u8::from(sample.treated),
                 sample.batch.unwrap_or("NA"),
-                sample.exposure
+                sample.exposure,
+                self.normalization
             )?;
             for value in self.strata.values() {
                 write!(writer, "\t{value}")?;
