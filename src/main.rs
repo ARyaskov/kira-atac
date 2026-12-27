@@ -18,6 +18,7 @@ use kira_atac::{
     peaks::{self, PeakOptions},
     pseudobulk::{self, Metadata},
     qc::{self, QcOptions, TssIndex, TssOptions},
+    reference::{self, Identity},
 };
 use std::{
     fs::{self, File},
@@ -58,6 +59,8 @@ enum Command {
         /// Assembly identity label for this library.
         #[arg(long)]
         reference: String,
+        #[arg(long, requires = "sizes")]
+        reference_fasta: Option<PathBuf>,
         /// Optional contig bounds from a genome-sizes file.
         #[arg(long)]
         sizes: Option<PathBuf>,
@@ -210,6 +213,8 @@ enum Command {
     /// Calculate per-cell fragment quality metrics from a KATAC cache.
     Qc {
         #[arg(long)]
+        contig_aliases: Option<PathBuf>,
+        #[arg(long)]
         input: PathBuf,
         #[arg(long)]
         out: PathBuf,
@@ -345,12 +350,14 @@ enum Command {
     /// Construct a sparse features-by-cells matrix from a KATAC cache.
     Matrix {
         #[arg(long)]
+        contig_aliases: Option<PathBuf>,
+        #[arg(long)]
         input: PathBuf,
         #[arg(long)]
         out: PathBuf,
         #[arg(long = "type", value_enum)]
         matrix_type: MatrixType,
-        #[arg(long, conflicts_with = "sizes")]
+        #[arg(long)]
         features: Option<PathBuf>,
         #[arg(long)]
         sizes: Option<PathBuf>,
@@ -367,6 +374,8 @@ enum Command {
 
 #[derive(Args)]
 struct RunFiles {
+    #[arg(long)]
+    contig_aliases: Option<PathBuf>,
     #[command(flatten)]
     cell_filters: qc::CellFilters,
     #[arg(long)]
@@ -377,6 +386,8 @@ struct RunFiles {
     library: String,
     #[arg(long)]
     reference: String,
+    #[arg(long)]
+    reference_fasta: Option<PathBuf>,
     #[arg(long, default_value = "unknown")]
     coordinates: CoordinateState,
     #[arg(long)]
@@ -532,6 +543,88 @@ fn validate_bounds<'a>(
         }
     }
     Ok(())
+}
+
+#[derive(Default)]
+struct Aliases(std::collections::HashMap<String, String>);
+
+impl Aliases {
+    fn read(path: Option<&Path>) -> Result<Self> {
+        let mut aliases = Self::default();
+        let Some(path) = path else { return Ok(aliases) };
+        let mut targets = std::collections::HashSet::new();
+        for line in input(path)?.lines() {
+            let line = line?;
+            let (from, to) = line
+                .split_once('\t')
+                .ok_or_else(|| invalid("expected two tab-separated contig names"))?;
+            if from.is_empty()
+                || to.is_empty()
+                || from == to
+                || line.chars().any(|v| v.is_control() && v != '\t')
+                || to.contains('\t')
+                || aliases.0.insert(from.to_owned(), to.to_owned()).is_some()
+                || !targets.insert(to.to_owned())
+            {
+                return Err(invalid("invalid or non-bijective contig aliases"));
+            }
+        }
+        if aliases.0.keys().any(|x| targets.contains(x)) {
+            return Err(invalid("chained contig aliases are ambiguous"));
+        }
+        Ok(aliases)
+    }
+
+    fn apply<'a>(&self, names: impl Iterator<Item = &'a mut String>) -> Result<()> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        let mut seen = std::collections::HashMap::new();
+        for name in names {
+            let replacement = self.0.get(name).unwrap_or(name);
+            if seen
+                .get(replacement)
+                .is_some_and(|previous| previous != name)
+            {
+                return Err(invalid(
+                    "multiple input contigs map to the same reference contig",
+                ));
+            }
+            seen.entry(replacement.clone())
+                .or_insert_with(|| name.clone());
+            if let Some(new) = self.0.get(name) {
+                name.clone_from(new);
+            }
+        }
+        Ok(())
+    }
+
+    fn features(&self, path: &Path) -> Result<Vec<matrix::Feature>> {
+        let mut features = matrix::read_bed(input(path)?)?;
+        self.apply(features.iter_mut().map(|f| &mut f.contig))?;
+        Ok(features)
+    }
+    fn tss(&self, path: &Path) -> Result<Vec<qc::TssSite>> {
+        let mut sites = qc::read_tss_bed(input(path)?)?;
+        self.apply(sites.iter_mut().map(|f| &mut f.contig))?;
+        Ok(sites)
+    }
+}
+
+fn identify(sizes: &[(String, u64)], fasta: Option<&Path>) -> Result<Identity> {
+    match fasta {
+        Some(path) => Identity::new(sizes, Some(&mut input(path)?)),
+        None => Identity::new(sizes, None),
+    }
+}
+
+fn checked_sizes(cache: &Cache, sizes: &[(String, u64)]) -> Result<()> {
+    reference::check_sizes(cache, sizes)?;
+    validate_bounds(cache.fragments(), sizes)
+}
+
+fn check_regions(cache: &Cache, features: &[matrix::Feature], source: &str) -> Result<()> {
+    reference::check_overlap(cache, features.iter().map(|f| f.contig.as_str()), source)
 }
 
 fn validate_feature_bounds(features: &[matrix::Feature], sizes: &[(String, u64)]) -> Result<()> {
@@ -696,34 +789,38 @@ fn run_workflow(options: RunFiles) -> Result<()> {
         coordinate_state: options.coordinates,
     };
     let sizes = matrix::read_genome_sizes(input(&options.sizes)?)?;
-    let peaks = matrix::read_bed(input(&options.peaks)?)?;
+    let identity = identify(&sizes, options.reference_fasta.as_deref())?;
+    let aliases = Aliases::read(options.contig_aliases.as_deref())?;
+    let peaks = aliases.features(&options.peaks)?;
     let blacklist = options
         .blacklist
-        .map(|path| matrix::read_bed(input(&path)?))
+        .map(|path| aliases.features(&path))
         .transpose()?;
     validate_feature_bounds(&peaks, &sizes)?;
     if let Some(features) = &blacklist {
         validate_feature_bounds(features, &sizes)?;
     }
-    let tss = options
-        .tss
-        .map(|path| {
-            TssIndex::new(
-                &qc::read_tss_bed(input(&path)?)?,
-                &sizes,
-                TssOptions::default(),
-            )
-        })
-        .transpose()?;
+    let sites = options.tss.map(|path| aliases.tss(&path)).transpose()?;
 
     write_directory(&options.out, |root| {
         let cache_path = root.join("fragments.katac");
         {
             let fragments = owned_records(&options.fragments)?;
             validate_bounds(fragments.iter().map(FragmentRef::from), &sizes)?;
-            Cache::write_new(&cache_path, &metadata, &fragments)?;
+            Cache::write_identified(&cache_path, &metadata, &fragments, Some(&identity))?;
         }
         let cache = Cache::open(&cache_path)?;
+        check_regions(&cache, &peaks, "peaks")?;
+        if let Some(features) = &blacklist {
+            check_regions(&cache, features, "blacklist")?;
+        }
+        let tss = sites
+            .as_ref()
+            .map(|sites| {
+                reference::check_overlap(&cache, sites.iter().map(|f| f.contig.as_str()), "TSS")?;
+                TssIndex::new(sites, &sizes, TssOptions::default())
+            })
+            .transpose()?;
         let mut qc_options = QcOptions::new(options.coordinates);
         if !options.cell_filters.mitochondrial_contigs.is_empty() {
             for name in &options.cell_filters.mitochondrial_contigs {
@@ -804,17 +901,20 @@ fn run(command: Command) -> Result<()> {
             sample,
             library,
             reference,
+            reference_fasta,
             sizes,
             coordinates,
         } => {
             let fragments = owned_records(&files.input)?;
-            if let Some(sizes) = sizes {
-                validate_bounds(
-                    fragments.iter().map(FragmentRef::from),
-                    &matrix::read_genome_sizes(input(&sizes)?)?,
-                )?;
-            }
-            Cache::write_new(
+            let identity = sizes
+                .as_ref()
+                .map(|path| {
+                    let sizes = matrix::read_genome_sizes(input(path)?)?;
+                    validate_bounds(fragments.iter().map(FragmentRef::from), &sizes)?;
+                    identify(&sizes, reference_fasta.as_deref())
+                })
+                .transpose()?;
+            Cache::write_identified(
                 files.output,
                 &CacheMetadata {
                     sample,
@@ -823,6 +923,7 @@ fn run(command: Command) -> Result<()> {
                     coordinate_state: coordinates,
                 },
                 &fragments,
+                identity.as_ref(),
             )?;
         }
         Command::ExportFragments(files) => {
@@ -843,6 +944,12 @@ fn run(command: Command) -> Result<()> {
                 metadata.coordinate_state,
                 cache.len()
             );
+            if let Some(id) = cache.identity() {
+                println!("sizes_sha256\t{}", id.sizes());
+                if let Some(hash) = id.sequence() {
+                    println!("sequence_sha256\t{hash}");
+                }
+            }
         }
         Command::Query {
             files,
@@ -997,6 +1104,7 @@ fn run(command: Command) -> Result<()> {
         } => {
             let cache = Cache::open(path)?;
             let sizes = matrix::read_genome_sizes(input(&sizes)?)?;
+            checked_sizes(&cache, &sizes)?;
             output(&out, |writer| {
                 peaks::analyze(
                     &cache,
@@ -1070,7 +1178,7 @@ fn run(command: Command) -> Result<()> {
         } => {
             let cache = Cache::open(cache_path)?;
             let sizes = matrix::read_genome_sizes(input(&sizes)?)?;
-            validate_bounds(cache.fragments(), &sizes)?;
+            checked_sizes(&cache, &sizes)?;
             let region = match region {
                 GeneRegion::GeneBody => ActivityRegion::GeneBody,
                 GeneRegion::Promoter => ActivityRegion::Promoter,
@@ -1120,6 +1228,7 @@ fn run(command: Command) -> Result<()> {
             })?;
         }
         Command::Qc {
+            contig_aliases,
             input: path,
             out,
             peaks,
@@ -1132,12 +1241,15 @@ fn run(command: Command) -> Result<()> {
             tss_flank_end,
         } => {
             let cache = Cache::open(path)?;
-            let peaks = peaks
-                .map(|path| matrix::read_bed(input(&path)?))
-                .transpose()?;
-            let blacklist = blacklist
-                .map(|path| matrix::read_bed(input(&path)?))
-                .transpose()?;
+            let aliases = Aliases::read(contig_aliases.as_deref())?;
+            let peaks = peaks.map(|path| aliases.features(&path)).transpose()?;
+            let blacklist = blacklist.map(|path| aliases.features(&path)).transpose()?;
+            if let Some(features) = &peaks {
+                check_regions(&cache, features, "peaks")?;
+            }
+            if let Some(features) = &blacklist {
+                check_regions(&cache, features, "blacklist")?;
+            }
             let mut options = QcOptions::new(cache.metadata().coordinate_state);
             if !mitochondrial_contigs.is_empty() {
                 options.mitochondrial_contigs = mitochondrial_contigs;
@@ -1146,14 +1258,16 @@ fn run(command: Command) -> Result<()> {
                 .map(|path| matrix::read_genome_sizes(input(&path)?))
                 .transpose()?;
             if let Some(sizes) = &sizes {
-                validate_bounds(cache.fragments(), sizes)?;
+                checked_sizes(&cache, sizes)?;
                 for features in peaks.iter().chain(&blacklist) {
                     validate_feature_bounds(features, sizes)?;
                 }
             }
             let tss = if let (Some(tss), Some(sizes)) = (tss, sizes) {
+                let sites = aliases.tss(&tss)?;
+                reference::check_overlap(&cache, sites.iter().map(|f| f.contig.as_str()), "TSS")?;
                 Some(TssIndex::new(
-                    &qc::read_tss_bed(input(&tss)?)?,
+                    &sites,
                     &sizes,
                     TssOptions {
                         center_radius: tss_center_radius,
@@ -1192,7 +1306,7 @@ fn run(command: Command) -> Result<()> {
                 .filter(|fragment| counts[fragment.barcode] >= min_fragments)
                 .map(|fragment| fragment.to_owned())
                 .collect::<Vec<_>>();
-            Cache::write_new(files.output, cache.metadata(), &kept)?;
+            Cache::write_identified(files.output, cache.metadata(), &kept, cache.identity())?;
         }
         Command::SelectFeatures {
             files,
@@ -1389,6 +1503,7 @@ fn run(command: Command) -> Result<()> {
             })?;
         }
         Command::Matrix {
+            contig_aliases,
             input: path,
             out,
             matrix_type,
@@ -1405,20 +1520,24 @@ fn run(command: Command) -> Result<()> {
                 weight_by_support,
                 coordinates: cache.metadata().coordinate_state,
             };
-            let matrix = match (matrix_type, features, sizes, bin_size) {
-                (MatrixType::Peaks | MatrixType::Custom, Some(features), None, None) => {
-                    matrix::build_from(
-                        cache.fragments(),
-                        &matrix::read_bed(input(&features)?)?,
-                        &options,
-                    )?
+            let sizes = sizes
+                .map(|path| matrix::read_genome_sizes(input(&path)?))
+                .transpose()?;
+            if let Some(sizes) = &sizes {
+                checked_sizes(&cache, sizes)?;
+            }
+            let matrix = match (matrix_type, features, sizes.as_deref(), bin_size) {
+                (MatrixType::Peaks | MatrixType::Custom, Some(features), sizes, None) => {
+                    let features = Aliases::read(contig_aliases.as_deref())?.features(&features)?;
+                    if let Some(sizes) = sizes {
+                        validate_feature_bounds(&features, sizes)?;
+                    }
+                    check_regions(&cache, &features, "matrix features")?;
+                    matrix::build_from(cache.fragments(), &features, &options)?
                 }
-                (MatrixType::Tiles, None, Some(sizes), Some(width)) => matrix::build_tiles_from(
-                    cache.fragments(),
-                    &matrix::read_genome_sizes(input(&sizes)?)?,
-                    width,
-                    &options,
-                )?,
+                (MatrixType::Tiles, None, Some(sizes), Some(width)) => {
+                    matrix::build_tiles_from(cache.fragments(), sizes, width, &options)?
+                }
                 _ => {
                     return Err(invalid(
                         "peaks and custom matrices require --features, tiles require --sizes and --bin-size",

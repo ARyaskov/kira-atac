@@ -1,4 +1,4 @@
-# KATAC fragment cache version 1
+# KATAC fragment cache versions 1 and 2
 
 KATAC stores one sample and sequencing library in an architecture-independent,
 little-endian file. It uses zero-based half-open coordinates. Every row
@@ -11,7 +11,7 @@ to the calling workflow.
 | Offset | Type | Meaning |
 | ---: | --- | --- |
 | 0 | 8 bytes | Magic `4b 41 54 41 43 00 0d 0a` |
-| 8 | u16 | Version `1` |
+| 8 | u16 | Version `1` or `2` |
 | 10 | u8 | Coordinate width `8` |
 | 11 | u8 | Dictionary ID width `4` |
 | 12 | u8 | Coordinate state. `0` unknown, `1` raw alignment, `2` Tn5-adjusted |
@@ -63,3 +63,21 @@ renames it into place. The CLI publishes new caches and preserves an existing
 path. The library also exposes atomic replacement. Version
 1 uses a fixed row layout with no compression or compatibility projection
 to other binary formats.
+
+## Optional reference identity in version 2
+
+A cache imported with genome sizes uses version 2. All version 1 sections,
+offsets and CRC rules still apply. After the three metadata strings, version
+2 stores one mandatory and one optional length-prefixed lowercase hexadecimal
+SHA-256 string. The first hashes sorted contig records (name, NUL, little-endian
+u64 length). The optional second hashes sorted records containing the name,
+NUL and 32 raw SHA-256 bytes of the uppercase, unwrapped FASTA bases.
+Descriptions are ignored. FASTA identifiers and lengths must exactly match
+the supplied dictionary. A dictionary match alone cannot verify bases.
+Without sizes the writer still emits version 1. Filtering preserves the
+original reference identity. Version 1 readers reject version 2.
+
+For matrix, qc and run, --contig-aliases accepts one source BED/TSS name
+and one reference name per line separated by a tab. Only contigs are
+translated. Feature IDs remain stable. Chained and many-to-one mappings
+are errors. No aliases are inferred.

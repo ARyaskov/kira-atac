@@ -441,6 +441,7 @@ dependencies = [
  "kira-simd",
  "memmap2",
  "noodles-sam",
+ "sha2",
  "tempfile",
 ]
 

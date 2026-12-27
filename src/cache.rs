@@ -70,6 +70,7 @@ impl FragmentRef<'_> {
 pub struct Cache {
     data: Mmap,
     metadata: CacheMetadata,
+    reference_identity: Option<crate::reference::Identity>,
     contigs: Vec<String>,
     barcodes: Vec<String>,
     contig_ranges: Vec<Range<usize>>,
@@ -116,7 +117,7 @@ impl Cache {
         metadata: &CacheMetadata,
         fragments: &[Fragment],
     ) -> Result<()> {
-        Self::write_impl(path.as_ref(), metadata, fragments, true)
+        Self::write_impl(path.as_ref(), metadata, fragments, true, None)
     }
 
     /// Atomically publish a new cache and preserve an existing path.
@@ -125,7 +126,27 @@ impl Cache {
         metadata: &CacheMetadata,
         fragments: &[Fragment],
     ) -> Result<()> {
-        Self::write_impl(path.as_ref(), metadata, fragments, false)
+        Self::write_impl(path.as_ref(), metadata, fragments, false, None)
+    }
+
+    pub fn write_identified(
+        path: impl AsRef<Path>,
+        metadata: &CacheMetadata,
+        fragments: &[Fragment],
+        identity: Option<&crate::reference::Identity>,
+    ) -> Result<()> {
+        Self::write_impl(path.as_ref(), metadata, fragments, false, identity)
+    }
+
+    pub fn identity(&self) -> Option<&crate::reference::Identity> {
+        self.reference_identity.as_ref()
+    }
+
+    pub fn contig_counts(&self) -> impl Iterator<Item = (&str, usize)> {
+        self.contigs
+            .iter()
+            .zip(&self.contig_ranges)
+            .map(|(name, range)| (name.as_str(), range.len()))
     }
 
     fn write_impl(
@@ -133,12 +154,13 @@ impl Cache {
         metadata: &CacheMetadata,
         fragments: &[Fragment],
         replace: bool,
+        identity: Option<&crate::reference::Identity>,
     ) -> Result<()> {
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
         let mut temporary = NamedTempFile::new_in(parent.unwrap_or(Path::new(".")))?;
         {
             let mut writer = BufWriter::new(temporary.as_file_mut());
-            encode(&mut writer, metadata, fragments)?;
+            encode(&mut writer, metadata, fragments, identity)?;
             writer.flush()?;
         }
         temporary.as_file().sync_all()?;
@@ -252,6 +274,17 @@ impl Cache {
             reference: decode_label(&mut fields)?,
             coordinate_state: state,
         };
+        let reference_identity = if data[8..10] == 2_u16.to_le_bytes() {
+            let sizes = decode_label(&mut fields)?;
+            let sequence = if fields.is_empty() {
+                None
+            } else {
+                Some(decode_label(&mut fields)?)
+            };
+            Some(crate::reference::Identity::decode(sizes, sequence)?)
+        } else {
+            None
+        };
         if !fields.is_empty() {
             return Err(invalid("unexpected cache metadata bytes"));
         }
@@ -271,6 +304,7 @@ impl Cache {
         let mut cache = Self {
             data,
             metadata,
+            reference_identity,
             contigs,
             barcodes,
             contig_ranges: Vec::new(),
@@ -402,10 +436,21 @@ impl Row {
     }
 }
 
-fn encode(writer: &mut impl Write, metadata: &CacheMetadata, fragments: &[Fragment]) -> Result<()> {
+fn encode(
+    writer: &mut impl Write,
+    metadata: &CacheMetadata,
+    fragments: &[Fragment],
+    identity: Option<&crate::reference::Identity>,
+) -> Result<()> {
     let mut metadata_bytes = Vec::new();
     for label in [&metadata.sample, &metadata.library, &metadata.reference] {
         encode_label(&mut metadata_bytes, label)?;
+    }
+    if let Some(identity) = identity {
+        encode_label(&mut metadata_bytes, identity.sizes())?;
+        if let Some(sequence) = identity.sequence() {
+            encode_label(&mut metadata_bytes, sequence)?;
+        }
     }
     let mut contigs = BTreeSet::new();
     let mut barcodes = BTreeSet::new();
@@ -445,7 +490,11 @@ fn encode(writer: &mut impl Write, metadata: &CacheMetadata, fragments: &[Fragme
         checked_size(fragments.len(), 8)?,
     ];
     let mut writer = CrcWriter::new(writer);
-    writer.write_all(&encode_header(metadata.coordinate_state, lengths)?)?;
+    let mut header = encode_header(metadata.coordinate_state, lengths)?;
+    if identity.is_some() {
+        header[8..10].copy_from_slice(&2_u16.to_le_bytes());
+    }
+    writer.write_all(&header)?;
     for section in [&metadata_bytes, &contig_bytes, &barcode_bytes] {
         writer.write_all(section)?;
     }
@@ -521,7 +570,7 @@ fn decode_header(data: &[u8]) -> Result<(CoordinateState, [Range<usize>; SECTION
     if data.len() < HEADER_SIZE + CHECKSUM_SIZE || &data[..8] != MAGIC {
         return Err(invalid("invalid KATAC header or magic"));
     }
-    if data[8..10] != VERSION.to_le_bytes() {
+    if data[8..10] != VERSION.to_le_bytes() && data[8..10] != 2_u16.to_le_bytes() {
         return Err(invalid("unsupported KATAC format version"));
     }
     if data[10..12] != [8, 4] || data[13..16] != [1, 0, 0] {

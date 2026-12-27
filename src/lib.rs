@@ -27,6 +27,7 @@ pub mod normalization;
 pub mod peaks;
 pub mod pseudobulk;
 pub mod qc;
+pub mod reference;
 
 pub use hardware::{Backend, Hardware};
 use std::{fmt, io};
