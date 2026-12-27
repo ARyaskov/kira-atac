@@ -1,5 +1,9 @@
 //! Two-group differential accessibility for pseudobulk samples.
 //!
+//! The checked sample design can also dispatch a negative binomial GLM.
+//!
+//! The permutation test below assumes independent samples.
+//!
 //! The response is log2(1 + counts per million), with the column sum as the
 //! library total. The statistic is the treated-minus-control sample mean,
 //! assigning equal weight to each biological sample. The null distribution
@@ -19,8 +23,9 @@ use std::{f64::consts::LN_2, fmt, io::Write};
 use crate::{Error, Result, matrix::AccessibilityMatrix};
 
 mod design;
+mod nb;
 
-pub use design::{DifferentialDesign, analyze};
+pub use design::{DifferentialDesign, DifferentialMethod, analyze};
 
 #[derive(Clone, Copy, Debug)]
 pub struct DifferentialOptions {

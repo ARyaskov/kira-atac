@@ -6,10 +6,17 @@ use std::{
     path::PathBuf,
 };
 
-use clap::Args;
+use clap::{Args, ValueEnum};
 
 use super::{DifferentialOptions, combinations_within, test, write_tsv};
 use crate::{Error, Result, matrix::AccessibilityMatrix, pseudobulk::Metadata};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum DifferentialMethod {
+    #[default]
+    Permutation,
+    NegativeBinomial,
+}
 
 /// CLI options shared by the differential methods.
 #[derive(Args, Clone, Debug, Default)]
@@ -20,6 +27,15 @@ pub struct DifferentialDesign {
     /// Sample metadata column identifying biological donors. Auto-detects donor_id.
     #[arg(long)]
     pub donor_column: Option<String>,
+    /// Compare paired donors with one sample from each condition per donor.
+    #[arg(long)]
+    pub paired: bool,
+    /// Sample metadata column identifying a categorical batch. Optional for the NB model.
+    #[arg(long)]
+    pub batch_column: Option<String>,
+    /// Numeric sample metadata covariate. Repeat to add multiple covariates.
+    #[arg(long)]
+    pub covariate: Vec<String>,
     /// Write the selected samples and the fitted design in matrix column order.
     #[arg(long)]
     pub design_out: Option<PathBuf>,
@@ -32,6 +48,15 @@ pub struct DifferentialDesign {
     /// Minimum number of selected samples with nonzero counts, independent of condition.
     #[arg(long, default_value_t = 0)]
     pub min_nonzero_samples: usize,
+    /// Statistical model for the supplied biological replicates.
+    #[arg(long, value_enum, default_value = "permutation")]
+    pub method: DifferentialMethod,
+    /// Positive sample library size from metadata for the NB offset.
+    #[arg(long)]
+    pub exposure_column: Option<String>,
+    /// Fixed NB2 dispersion. By default estimate and shrink feature dispersions.
+    #[arg(long)]
+    pub dispersion: Option<f64>,
 }
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -44,6 +69,7 @@ pub(super) struct Comparison<'a> {
     pub columns: Vec<usize>,
     pub contains_feature: Vec<bool>,
     pub rows: Vec<Sample<'a>>,
+    pub covariate_names: &'a [String],
     strata: BTreeMap<&'a str, &'a str>,
 }
 
@@ -55,6 +81,7 @@ pub(super) struct Sample<'a> {
     pub condition: &'a str,
     pub treated: bool,
     pub batch: Option<&'a str>,
+    pub covariates: Vec<f64>,
     pub exposure: f64,
 }
 
@@ -64,6 +91,14 @@ fn present<'a>(metadata: &'a Metadata, field: &str) -> Option<&'a str> {
         .iter()
         .find(|name| *name == field)
         .map(String::as_str)
+}
+
+fn number(value: &str, field: &str, sample: &str) -> Result<f64> {
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
+        .ok_or_else(|| invalid(format!("sample {sample} has an invalid number in {field}")))
 }
 
 impl<'a> Comparison<'a> {
@@ -93,9 +128,35 @@ impl<'a> Comparison<'a> {
             .donor_column
             .as_deref()
             .or(present(samples, "donor_id"));
-        let batch_field = present(samples, "batch");
+        let batch_field = design.batch_column.as_deref().or(present(samples, "batch"));
+        if design.paired && donor_field.is_none() {
+            return Err(invalid("paired comparison requires donor metadata"));
+        }
+        if design.method == DifferentialMethod::Permutation
+            && (design.paired
+                || design.batch_column.is_some()
+                || !design.covariate.is_empty()
+                || design.exposure_column.is_some()
+                || design.dispersion.is_some())
+        {
+            return Err(invalid(
+                "pairing, batch adjustment, covariates, exposure, and dispersion require --method negative-binomial",
+            ));
+        }
+        if design.dispersion.is_some_and(|value| {
+            !value.is_finite() || value < super::nb::MIN_DISPERSION || !value.recip().is_finite()
+        }) {
+            return Err(invalid(
+                "NB dispersion must be finite and at least 0.000001",
+            ));
+        }
         let mut design_fields = HashSet::from([*field]);
-        for name in donor_field.into_iter().chain(batch_field) {
+        for name in donor_field
+            .into_iter()
+            .chain(batch_field)
+            .chain(design.exposure_column.as_deref())
+            .chain(design.covariate.iter().map(String::as_str))
+        {
             if !design_fields.insert(name) || present(samples, name).is_none() {
                 return Err(invalid(format!(
                     "missing or repeated sample design field {name}"
@@ -180,6 +241,11 @@ impl<'a> Comparison<'a> {
             let batch = batch_field
                 .map(|name| samples.value(sample_id, name))
                 .transpose()?;
+            let covariates = design
+                .covariate
+                .iter()
+                .map(|name| number(samples.value(sample_id, name)?, name, sample_id))
+                .collect::<Result<Vec<_>>>()?;
             let bounds = matrix.column_offsets();
             let depth: u128 = matrix.values()[bounds[column]..bounds[column + 1]]
                 .iter()
@@ -191,6 +257,16 @@ impl<'a> Comparison<'a> {
                     "differential sample {sample_id} has zero library total"
                 )));
             }
+            let exposure = if let Some(name) = design.exposure_column.as_deref() {
+                number(samples.value(sample_id, name)?, name, sample_id)?
+            } else {
+                depth as f64
+            };
+            if exposure <= 0.0 {
+                return Err(invalid(format!(
+                    "sample {sample_id} requires a positive exposure"
+                )));
+            }
             rows.push(Sample {
                 group_id,
                 sample_id,
@@ -198,7 +274,8 @@ impl<'a> Comparison<'a> {
                 condition,
                 treated: is_treated,
                 batch,
-                exposure: depth as f64,
+                covariates,
+                exposure,
             });
             columns.push(column);
         }
@@ -206,21 +283,28 @@ impl<'a> Comparison<'a> {
             return Err(invalid("no pseudobulk columns match the specified stratum"));
         }
         for (donor, counts) in &donors {
-            if counts.iter().sum::<usize>() != 1 {
+            if design.paired {
+                if *counts != [1, 1] {
+                    return Err(invalid(format!(
+                        "paired donor {donor} requires one sample in each condition"
+                    )));
+                }
+            } else if counts.iter().sum::<usize>() != 1 {
                 return Err(invalid(format!(
-                    "donor {donor} has repeated samples. Aggregate technical replicates or use a paired model."
+                    "donor {donor} has repeated samples. Use a paired design for complete matched pairs or aggregate technical replicates first."
                 )));
             }
         }
-        if rows
-            .iter()
-            .map(|row| row.batch)
-            .collect::<HashSet<_>>()
-            .len()
-            > 1
+        if design.method == DifferentialMethod::Permutation
+            && rows
+                .iter()
+                .map(|row| row.batch)
+                .collect::<HashSet<_>>()
+                .len()
+                > 1
         {
             return Err(invalid(
-                "samples span multiple batches and cannot be treated as exchangeable.",
+                "samples span multiple batches. Use --method negative-binomial to model batch.",
             ));
         }
         let treated = rows.iter().filter(|row| row.treated).count();
@@ -243,7 +327,9 @@ impl<'a> Comparison<'a> {
         let contains_feature = row_totals
             .into_iter()
             .map(|(total, nonzero)| {
-                total >= u128::from(design.min_total_count) && nonzero >= design.min_nonzero_samples
+                total >= u128::from(design.min_total_count)
+                    && nonzero >= design.min_nonzero_samples
+                    && (design.method != DifferentialMethod::NegativeBinomial || total != 0)
             })
             .collect::<Vec<_>>();
         if !contains_feature.iter().any(|keep| *keep) {
@@ -256,6 +342,7 @@ impl<'a> Comparison<'a> {
             columns,
             contains_feature,
             rows,
+            covariate_names: &design.covariate,
             strata,
         })
     }
@@ -323,6 +410,9 @@ impl<'a> Comparison<'a> {
         for name in self.strata.keys() {
             write!(writer, "\tstratum[{name}]")?;
         }
+        for name in self.covariate_names {
+            write!(writer, "\tcovariate[{name}]")?;
+        }
         writeln!(writer)?;
         for sample in &self.rows {
             write!(
@@ -337,6 +427,9 @@ impl<'a> Comparison<'a> {
                 sample.exposure
             )?;
             for value in self.strata.values() {
+                write!(writer, "\t{value}")?;
+            }
+            for value in &sample.covariates {
                 write!(writer, "\t{value}")?;
             }
             writeln!(writer)?;
@@ -393,7 +486,12 @@ pub fn analyze(
             Ok((destination, temporary))
         })
         .transpose()?;
-    comparison.permutation(options, &mut *writer)?;
+    match design.method {
+        DifferentialMethod::Permutation => comparison.permutation(options, &mut *writer)?,
+        DifferentialMethod::NegativeBinomial => {
+            super::nb::write_analysis(&comparison, design, &mut *writer)?
+        }
+    }
     writer.flush()?;
     if let Some(path) = &design.counts_out {
         if comparison.columns.len() == comparison.matrix.barcodes().len() {

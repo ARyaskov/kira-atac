@@ -38,3 +38,66 @@ IDs in column order. All original features are exported so external analysis
 can reproduce library totals or apply its own thresholds. Read the
 `treated` column as a binary design term, `donor_id` and `batch` as factors
 where applicable, and `exposure` as the library size for the log offset.
+
+## Negative binomial model
+
+Choose `--method negative-binomial` for a log-link NB2 generalized linear
+model on original counts. For a paired study, add `--paired` and supply
+exactly one sample in each condition for each donor. The model includes
+a categorical donor term in paired studies. It includes a categorical
+`batch` term if supplied, and accepts a different batch column with
+`--batch-column`. Each `--covariate FIELD` adds a numeric additive term.
+Confounded and saturated designs are rejected.
+
+The model uses the log of the library total as an offset. With
+`--exposure-column FIELD`, it uses the supplied positive exposure instead.
+Library size normalization estimates changes in relative accessibility.
+Report how the exposure was chosen when using an alternative offset.
+
+The NB2 variance is `mu + dispersion * mu^2`. Dispersion is estimated by a
+Pearson moment calculation from the full Poisson fit, using residual degrees
+of freedom. Positive estimates with a floor of 1e-6 are shrunk on the log
+scale towards their across-feature median with ten prior degrees of freedom.
+When estimation fails for a feature, use the shared median. Use
+`--dispersion` to supply a fixed value at least 1e-6 for reproducibility or
+comparison to another implementation. Identical dispersion is used in the
+full and reduced fits for each feature. The likelihood-ratio test removes
+the condition term and uses a chi-square approximation with one degree of
+freedom. All-zero features are filtered automatically. Failed or
+nonconverged fits are reported as `NA` and consume a hypothesis in the BH
+adjustment. The command fails when no fit converges.
+
+Example for a paired B cell study with two batches and a numeric covariate.
+
+```sh
+kira-atac differential \
+  --input pseudobulk --metadata samples.tsv \
+  --contrast condition,treated,control --stratum cell_type=B_cell \
+  --method negative-binomial --paired --batch-column batch --covariate processing_hours \
+  --min-total-count 30 --min-nonzero-samples 3 \
+  --design-out design.tsv --counts-out raw-pseudobulk --out differential.tsv
+```
+
+The fixed-dispersion regression fixture compares the public CLI with
+[R MASS negative.binomial](https://stat.ethz.ch/R-manual/R-devel/library/MASS/html/negative.binomial.html).
+It includes a positive effect, a feature whose count is proportional to
+exposure, a rank-deficient control and a sparse feature excluded before BH.
+The chi-square approximation can be inaccurate with small sample sizes or
+very sparse features. The dispersion moderation is a specific exploratory
+model and requires simulation and cohort-level validation before claims
+about empirical FDR or power.
+
+Run the live reference check with R and its MASS package installed.
+
+```sh
+python3 scripts/check_differential.py target/debug/kira-atac
+```
+
+With R 4.6.2 and MASS 7.3-66, the paired fixture gave an absolute
+difference of about 1.5e-9 in the log2 rate ratio and 2.9e-13 in the
+p-value. A seeded 24-sample simulation with 200 null peaks and 200
+two-fold effects ran with estimated dispersion. Thirteen null peaks
+had nominal p below 0.05. At BH q below 0.05, nine null peaks and 199
+effect peaks were called. All 400 fits converged. These are observations
+from one synthetic cohort. They provide a regression control and require
+independent replication for broader calibration claims.
