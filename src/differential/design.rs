@@ -8,7 +8,7 @@ use std::{
 
 use clap::{Args, ValueEnum};
 
-use super::{DifferentialOptions, combinations_within, test, write_tsv};
+use super::{DifferentialOptions, combinations_within, test_selected, write_tsv};
 use crate::{Error, Result, matrix::AccessibilityMatrix, pseudobulk::Metadata};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -378,17 +378,13 @@ impl<'a> Comparison<'a> {
     fn permutation(&self, options: &DifferentialOptions, writer: &mut dyn Write) -> Result<()> {
         let conditions: Vec<_> = self.rows.iter().map(|row| row.treated).collect();
         let treated = conditions.iter().filter(|&&value| value).count();
-        let reduced;
-        let matrix = if self.columns.len() == self.matrix.barcodes().len() {
-            self.matrix
-        } else {
-            reduced = self.selected_counts()?;
-            &reduced
-        };
-        let mut results = test(matrix, &conditions, options)?;
-        let mut keep_iter = self.contains_feature.iter();
-        results.retain(|_| *keep_iter.next().expect("one filter per input feature"));
-        super::adjust_bh(&mut results);
+        let results = test_selected(
+            self.matrix,
+            &self.columns,
+            &conditions,
+            Some(&self.contains_feature),
+            options,
+        )?;
         let floor = match combinations_within(conditions.len(), treated, options.permutations) {
             Some(assignments) => {
                 (if treated == conditions.len() - treated {

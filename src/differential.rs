@@ -87,6 +87,22 @@ pub fn test(
             "differential conditions must label every sample column".into(),
         ));
     }
+    let columns: Vec<_> = (0..conditions.len()).collect();
+    test_selected(matrix, &columns, conditions, None, options)
+}
+
+fn test_selected(
+    matrix: &AccessibilityMatrix,
+    columns: &[usize],
+    conditions: &[bool],
+    keep: Option<&[bool]>,
+    options: &DifferentialOptions,
+) -> Result<Vec<DifferentialResult>> {
+    if conditions.len() != columns.len() {
+        return Err(Error::Invalid(
+            "differential conditions must label every sample column".into(),
+        ));
+    }
     if options.min_replicates < 2 {
         return Err(Error::Invalid(
             "differential testing requires a minimum of two independent replicates per condition"
@@ -108,24 +124,30 @@ pub fn test(
         )));
     }
 
-    let values = log_normalize(matrix)?;
-    let mut means = [
-        vec![0.0; matrix.features().len()],
-        vec![0.0; matrix.features().len()],
-    ];
+    let retained: Vec<_> = matrix
+        .features()
+        .iter()
+        .enumerate()
+        .filter_map(|(row, feature)| keep.is_none_or(|mask| mask[row]).then_some((row, feature)))
+        .collect();
+    let mut dense_row = vec![None; matrix.features().len()];
+    for (row, (original, _)) in retained.iter().enumerate() {
+        dense_row[*original] = Some(row);
+    }
+    let values = log_normalize(matrix, columns, &dense_row)?;
+    let mut means = [vec![0.0; retained.len()], vec![0.0; retained.len()]];
     let group_sizes = [control, treated];
-    summarize(matrix, &values, conditions, group_sizes, &mut means);
+    summarize(&values, conditions, group_sizes, &mut means);
 
     let exact = combinations_within(conditions.len(), treated, options.permutations);
     let (method, permutations) = match exact {
         Some(count) => (PermutationMethod::Exact, count),
         None => (PermutationMethod::MonteCarlo, options.permutations),
     };
-    let mut results: Vec<_> = matrix
-        .features()
-        .iter()
+    let mut results: Vec<_> = retained
+        .into_iter()
         .enumerate()
-        .map(|(row, feature)| DifferentialResult {
+        .map(|(row, (_, feature))| DifferentialResult {
             feature_id: feature.id.clone(),
             treated_replicates: treated,
             control_replicates: control,
@@ -171,7 +193,7 @@ pub fn test(
                 }
             }
         }
-        summarize(matrix, &values, &labels, group_sizes, &mut means);
+        summarize(&values, &labels, group_sizes, &mut means);
         for (index, tail) in tails.iter_mut().enumerate() {
             if (means[1][index] - means[0][index]).abs() >= thresholds[index] {
                 *tail += 1;
@@ -189,31 +211,39 @@ pub fn test(
     Ok(results)
 }
 
-fn log_normalize(matrix: &AccessibilityMatrix) -> Result<Vec<f64>> {
-    let mut normalized = Vec::with_capacity(matrix.values().len());
-    for (column, bounds) in matrix.view().indptr().windows(2).enumerate() {
-        let values = &matrix.values()[bounds[0] as usize..bounds[1] as usize];
-        // A u64 value per entry and a machine-sized slice length fit in u128.
-        let total: u128 = values.iter().copied().map(u128::from).sum();
-        if total == 0 {
-            return Err(Error::Invalid(format!(
-                "differential sample {} has zero library total",
-                matrix.barcodes()[column]
-            )));
-        }
-        let scale = 1_000_000.0 / total as f64;
-        normalized.extend(
-            values
+type NormalizedSample = Vec<(usize, f64)>;
+
+fn log_normalize(
+    matrix: &AccessibilityMatrix,
+    columns: &[usize],
+    dense_row: &[Option<usize>],
+) -> Result<Vec<NormalizedSample>> {
+    columns
+        .iter()
+        .map(|&column| {
+            let (indices, values) = matrix.view().segment(column).expect("selected column");
+            // The total includes excluded peaks. Filtering changes the tested family only.
+            let total: u128 = values.iter().copied().map(u128::from).sum();
+            if total == 0 {
+                return Err(Error::Invalid(format!(
+                    "differential sample {} has zero library total",
+                    matrix.barcodes()[column]
+                )));
+            }
+            let scale = 1_000_000.0 / total as f64;
+            Ok(indices
                 .iter()
-                .map(|&value| (value as f64 * scale).ln_1p() / LN_2),
-        );
-    }
-    Ok(normalized)
+                .zip(values)
+                .filter_map(|(&row, &value)| {
+                    dense_row[row as usize].map(|row| (row, (value as f64 * scale).ln_1p() / LN_2))
+                })
+                .collect())
+        })
+        .collect()
 }
 
 fn summarize(
-    matrix: &AccessibilityMatrix,
-    values: &[f64],
+    values: &[NormalizedSample],
     labels: &[bool],
     group_sizes: [usize; 2],
     means: &mut [Vec<f64>; 2],
@@ -221,14 +251,10 @@ fn summarize(
     for group in means.iter_mut() {
         group.fill(0.0);
     }
-    for (range, &treated) in matrix.view().indptr().windows(2).zip(labels) {
+    for (sample, &treated) in values.iter().zip(labels) {
         let sums = &mut means[usize::from(treated)];
-        let positions = range[0] as usize..range[1] as usize;
-        for (&row, &value) in matrix.view().indices()[positions.clone()]
-            .iter()
-            .zip(&values[positions])
-        {
-            sums[row as usize] += value;
+        for &(row, value) in sample {
+            sums[row] += value;
         }
     }
     for (group, size) in means.iter_mut().zip(group_sizes) {
