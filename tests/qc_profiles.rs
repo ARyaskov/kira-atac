@@ -29,6 +29,29 @@ fn signac_boundary_and_zero_flank_are_explicitly_opt_in() {
         "--coordinates",
         "tn5-adjusted",
     ]);
+    fs::write(root.join("cohort"), "B\n").unwrap();
+    run(&[
+        "qc",
+        "--qc-profile",
+        "signac-fast",
+        "--input",
+        "c",
+        "--tss",
+        "tss",
+        "--sizes",
+        "sizes",
+        "--tss-cohort",
+        "cohort",
+        "--out",
+        "selected",
+    ]);
+    let text = fs::read_to_string(root.join("selected/cells.tsv")).unwrap();
+    let row = text.lines().nth(1).unwrap().split('\t').collect::<Vec<_>>();
+    assert!((row[23].parse::<f64>().unwrap() - 200. / 1001.).abs() < 1e-10);
+    assert_eq!(row[24], "true");
+    let summary: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("selected/summary.json")).unwrap()).unwrap();
+    assert_eq!(summary["tss_cohort_size"], 1);
     for name in ["native", "signac-fast", "archr"] {
         run(&[
             "qc",

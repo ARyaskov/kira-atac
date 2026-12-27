@@ -252,6 +252,8 @@ enum Command {
         blacklist: Option<PathBuf>,
         #[arg(long, requires = "sizes")]
         tss: Option<PathBuf>,
+        #[arg(long, requires = "tss")]
+        tss_cohort: Option<PathBuf>,
         #[arg(long)]
         sizes: Option<PathBuf>,
         #[arg(long, value_delimiter = ',')]
@@ -500,6 +502,8 @@ struct RunFiles {
     blacklist: Option<PathBuf>,
     #[arg(long)]
     tss: Option<PathBuf>,
+    #[arg(long, requires = "tss")]
+    tss_cohort: Option<PathBuf>,
     #[arg(long, default_value_t = 1)]
     min_fragments: u64,
     #[arg(long, requires = "tss")]
@@ -877,9 +881,10 @@ fn write_qc(directory: &Path, report: &qc::QcReport, metadata: &CacheMetadata) -
     output(&directory.join("summary.json"), |writer| {
         writeln!(
             writer,
-            "{{\"observed_barcodes\":{cells},\"fragment_rows\":{fragments},\"supporting_pairs\":{support},\"coordinate_state\":\"{}\",\"qc_profile\":{},\"tss_windows\":{}}}",
+            "{{\"observed_barcodes\":{cells},\"fragment_rows\":{fragments},\"supporting_pairs\":{support},\"coordinate_state\":\"{}\",\"qc_profile\":{},\"tss_cohort_size\":{},\"tss_windows\":{}}}",
             metadata.coordinate_state,
             serde_json::json!(report.profile),
+            report.tss_cohort_size,
             serde_json::json!(report.tss_windows)
         )?;
         Ok(())
@@ -982,6 +987,11 @@ fn run_workflow(options: RunFiles) -> Result<()> {
         let mut qc_options = QcOptions::new(options.coordinates);
         qc_options.deduplication = cache.deduplication();
         qc_options.profile = options.qc_profile;
+        qc_options.tss_cohort = options
+            .tss_cohort
+            .as_deref()
+            .map(qc::read_barcode_list)
+            .transpose()?;
         if !options.cell_filters.mitochondrial_contigs.is_empty() {
             for name in &options.cell_filters.mitochondrial_contigs {
                 if !sizes.iter().any(|(contig, _)| contig == name) {
@@ -1480,6 +1490,7 @@ fn run(command: Command) -> Result<()> {
             peaks,
             blacklist,
             tss,
+            tss_cohort,
             sizes,
             mitochondrial_contigs,
             tss_center_radius,
@@ -1499,6 +1510,10 @@ fn run(command: Command) -> Result<()> {
             let mut options = QcOptions::new(cache.metadata().coordinate_state);
             options.deduplication = cache.deduplication();
             options.profile = qc_profile;
+            options.tss_cohort = tss_cohort
+                .as_deref()
+                .map(qc::read_barcode_list)
+                .transpose()?;
             if !mitochondrial_contigs.is_empty() {
                 options.mitochondrial_contigs = mitochondrial_contigs;
             }

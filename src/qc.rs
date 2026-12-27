@@ -12,7 +12,7 @@ use crate::matrix::{
 use crate::{Error, Result};
 
 mod selection;
-pub use selection::{CellFilters, select};
+pub use selection::{CellFilters, read_barcode_list, select};
 
 /// Window and length conventions. Endpoint coordinates always follow the cache.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum, serde::Serialize)]
@@ -44,6 +44,7 @@ impl Profile {
 
 #[derive(Clone, Debug)]
 pub struct QcOptions {
+    pub tss_cohort: Option<HashSet<String>>,
     pub deduplication: crate::provenance::Deduplication,
     pub profile: Profile,
     pub coordinates: CoordinateState,
@@ -58,6 +59,7 @@ impl QcOptions {
     pub fn new(coordinates: CoordinateState) -> Self {
         Self {
             coordinates,
+            tss_cohort: None,
             deduplication: Default::default(),
             profile: Profile::Native,
             mitochondrial_contigs: Vec::new(),
@@ -264,6 +266,7 @@ pub struct CellQc {
     pub tss_center_insertions: u64,
     pub tss_flank_insertions: u64,
     pub tss_enrichment: Option<f64>,
+    pub tss_flank_imputed: bool,
 }
 
 fn ratio(numerator: u64, denominator: u64) -> Option<f64> {
@@ -314,6 +317,7 @@ impl CellQc {
 
 #[derive(Debug)]
 pub struct QcReport {
+    pub tss_cohort_size: usize,
     pub profile: Profile,
     pub tss_windows: Option<TssOptions>,
     pub cells: Vec<CellQc>,
@@ -354,6 +358,7 @@ impl CellAccumulator {
                 tss_center_insertions: 0,
                 tss_flank_insertions: 0,
                 tss_enrichment: None,
+                tss_flank_imputed: false,
             },
             hit_peaks: peaks.then(HashSet::new),
         }
@@ -540,12 +545,38 @@ fn compute_inner<'a>(
         }
     }
 
-    let mean_flank = if options.profile == Profile::SignacFast && !accumulators.is_empty() {
+    let impute = options.profile == Profile::SignacFast && tss.is_some();
+    if let Some(cohort) = &options.tss_cohort
+        && (!impute
+            || cohort.is_empty()
+            || cohort
+                .iter()
+                .any(|id| !accumulators.contains_key(id.as_str())))
+    {
+        return Err(Error::Invalid(
+            "TSS cohort requires observed barcodes and the signac-fast profile with TSS".into(),
+        ));
+    }
+    let tss_cohort_size = if impute {
+        options
+            .tss_cohort
+            .as_ref()
+            .map_or(accumulators.len(), HashSet::len)
+    } else {
+        0
+    };
+    let mean_flank = if tss_cohort_size > 0 {
         accumulators
             .values()
+            .filter(|c| {
+                options
+                    .tss_cohort
+                    .as_ref()
+                    .is_none_or(|cohort| cohort.contains(&c.row.barcode))
+            })
             .map(|c| c.row.tss_flank_insertions as f64)
             .sum::<f64>()
-            / accumulators.len() as f64
+            / tss_cohort_size as f64
     } else {
         0.
     };
@@ -557,6 +588,7 @@ fn compute_inner<'a>(
                 .map(|peaks| peaks.len())
                 .or(cell.row.accessible_peaks);
             if let Some(index) = tss {
+                cell.row.tss_flank_imputed = cell.row.tss_flank_insertions == 0 && mean_flank > 0.;
                 cell.row.tss_enrichment = ratio(cell.row.tss_center_insertions, index.center_bases)
                     .zip(
                         ratio(cell.row.tss_flank_insertions, index.flank_bases).map(|flank| {
@@ -574,6 +606,7 @@ fn compute_inner<'a>(
         .collect();
 
     Ok(QcReport {
+        tss_cohort_size,
         profile: options.profile,
         tss_windows: tss.map(|index| index.options),
         cells,
@@ -590,7 +623,7 @@ impl QcReport {
     pub fn write_cells(&self, mut writer: impl Write) -> Result<()> {
         writeln!(
             writer,
-            "barcode\tfragments\tsupporting_pairs\tduplicate_fraction\tmitochondrial_fragments\tnuclear_fragments\tmitochondrial_fraction\tfragments_in_peaks\tsupporting_pairs_in_peaks\tinsertions_in_peaks\taccessible_peaks\tfragment_frip\tread_support_frip\tinsertion_frip\tfragments_in_blacklist\tblacklist_fraction\tnucleosome_free_fragments\tmononucleosome_fragments\tdinucleosome_fragments\ttrinucleosome_fragments\tnucleosome_signal\ttss_center_insertions\ttss_flank_insertions\ttss_enrichment"
+            "barcode\tfragments\tsupporting_pairs\tduplicate_fraction\tmitochondrial_fragments\tnuclear_fragments\tmitochondrial_fraction\tfragments_in_peaks\tsupporting_pairs_in_peaks\tinsertions_in_peaks\taccessible_peaks\tfragment_frip\tread_support_frip\tinsertion_frip\tfragments_in_blacklist\tblacklist_fraction\tnucleosome_free_fragments\tmononucleosome_fragments\tdinucleosome_fragments\ttrinucleosome_fragments\tnucleosome_signal\ttss_center_insertions\ttss_flank_insertions\ttss_enrichment\ttss_flank_imputed\texcess_support_fraction"
         )?;
         for row in &self.cells {
             let values = [
@@ -621,6 +654,8 @@ impl QcReport {
                 render(self.tss_profile.as_ref().map(|_| row.tss_center_insertions)),
                 render(self.tss_profile.as_ref().map(|_| row.tss_flank_insertions)),
                 render(row.tss_enrichment),
+                row.tss_flank_imputed.to_string(),
+                render(row.excess_support_fraction()),
             ];
             writeln!(writer, "{}", values.join("\t"))?;
         }
