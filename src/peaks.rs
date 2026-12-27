@@ -1,8 +1,10 @@
 //! Insertion enrichment and sample-supported peak consensus.
 
+mod exposure;
 mod local;
 
-pub use local::{LocalPeak, call_local_peaks};
+pub use exposure::BackgroundWeights;
+pub use local::{LocalPeak, call_local_peaks, call_local_peaks_with_weights};
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -61,6 +63,9 @@ pub struct PeakDesign {
     /// Flank widths on each side of a tested bin, in bases (local defaults: 5000,20000).
     #[arg(long = "background-radius", value_delimiter = ',')]
     pub background_radii: Vec<u64>,
+    /// Complete positive integer per-base exposure track for local tests.
+    #[arg(long)]
+    pub background_weights: Option<PathBuf>,
     /// One complete barcode per line for a single cell population or replicate.
     #[arg(long)]
     pub barcodes: Option<PathBuf>,
@@ -79,9 +84,12 @@ pub fn analyze(
     if design.method == PeakMethod::FixedBin
         && (design.blacklist.is_some()
             || design.unmappable.is_some()
-            || !design.background_radii.is_empty())
+            || !design.background_radii.is_empty()
+            || design.background_weights.is_some())
     {
-        return Err(invalid("masks and background radii require --method local"));
+        return Err(invalid(
+            "masks and local background options require --method local",
+        ));
     }
 
     let barcodes = design
@@ -125,7 +133,19 @@ pub fn analyze(
             } else {
                 design.background_radii.as_slice()
             };
-            for peak in call_local_peaks(fragments, sizes, options, &masks, radii)? {
+            let weights = design
+                .background_weights
+                .as_ref()
+                .map(|path| BackgroundWeights::read(buffered_input(File::open(path)?)?, sizes))
+                .transpose()?;
+            for peak in call_local_peaks_with_weights(
+                fragments,
+                sizes,
+                options,
+                &masks,
+                radii,
+                weights.as_ref(),
+            )? {
                 writeln!(
                     writer,
                     "{}\t{}\t{}\t{}:{}-{}\t{}\t{}\t{}\t{}\t{}\t{}",

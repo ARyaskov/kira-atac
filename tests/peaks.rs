@@ -202,3 +202,49 @@ fn local_peak_inputs_fail_for_inapplicable_options_missing_barcodes_and_wrong_co
         assert!(!fixture.path("invalid.bed").exists());
     }
 }
+
+#[test]
+fn local_peak_weights_apply_after_masks_and_use_the_two_endpoint_exposures() {
+    let fragments = (0..20)
+        .map(|i| fragment(format!("cell{i}"), 200, 202))
+        .collect();
+    let fixture = Fixture::new("chr1\t1000\n", fragments);
+    fixture.write("mask.bed", "chr1\t220\t240\n");
+    fixture.write(
+        "weights.tsv",
+        "chr1\t0\t200\t1\nchr1\t200\t300\t3\t5\nchr1\t300\t1000\t1\n",
+    );
+    let args = &[
+        "--method",
+        "local",
+        "--background-radius",
+        "100",
+        "--background-weights",
+        "weights.tsv",
+        "--blacklist",
+        "mask.bed",
+    ];
+    let output = fixture.result("weighted.bed", args);
+    let fields: Vec<_> = output.trim_end().split('\t').collect();
+    assert_eq!(&fields[..5], ["chr1", "200", "202", "chr1:200-300", "40"]);
+    // The left endpoint sees 80 * 3 exposure units in the unmasked part
+    // of the tested bin and 200 in the flanks. All 20 events are in the
+    // bin, so the one-sided bound is the exact binomial tail p^20.
+    // The right endpoint has a greater mass fraction and a larger tail.
+    let p = 2.0 * (240.0_f64 / 440.0).powi(20);
+    let q = p * 10.0 * (1..=10).map(|i| 1.0 / f64::from(i)).sum::<f64>();
+    assert!((fields[5].parse::<f64>().unwrap() / p - 1.0).abs() < 1e-12);
+    assert!((fields[6].parse::<f64>().unwrap() / q - 1.0).abs() < 1e-12);
+
+    fixture.write(
+        "weights.tsv",
+        "chr1\t0\t200\t1\nchr1\t200\t300\t3000\nchr1\t300\t1000\t1\n",
+    );
+    assert!(fixture.result("higher_background.bed", args).is_empty());
+
+    fixture.write("weights.tsv", "chr1\t0\t200\t1\nchr1\t201\t1000\t1\n");
+    let failed = fixture.peaks("invalid_weights.bed", args);
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("without gaps or overlaps"));
+    assert!(!fixture.path("invalid_weights.bed").exists());
+}

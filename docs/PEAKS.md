@@ -32,6 +32,20 @@ between endpoints of one fragment. Empty bins, bins below
 pair contribute a p-value of one to the multiplicity calculation. Fully
 masked bins have zero exposure and are outside the tested universe.
 
+Use `--background-weights` to supply a predeclared relative insertion
+rate per base from an independent reference or control. The file contains
+tab-separated contig, start, end and positive integer weight. An optional
+fifth field gives a different weight for right endpoints. The intervals
+must tile all supplied contigs without gaps or overlaps. Exclusion masks
+remove exposure and insertions together. Relative weight units cancel
+in the local probability, so a floating-point baseline may be scaled
+and quantized before use with a declared precision. A constant track
+recovers the uniform exposure model. A track estimated using independent
+mappability, GC or Tn5 sequence-bias information can model variation
+within callable sequence. Estimating these weights from the same signal
+being tested can bias the p-values. The model assumes independent
+fragment rows and weights proportional to the true null rate.
+
 The local method applies the [Benjamini–Yekutieli adjustment](https://doi.org/10.1214/aos/1013699998)
 across every bin with callable bases. This controls the false discovery rate
 under arbitrary dependence among valid individual p-values. The harmonic

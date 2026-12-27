@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use super::{
-    CalledPeak, MAX_EXACT_INTEGER, PeakOptions, binomial_bound, genomic_order, invalid,
-    validate_fragment, validate_options,
+    BackgroundWeights, CalledPeak, MAX_EXACT_INTEGER, PeakOptions, binomial_bound, genomic_order,
+    invalid, validate_fragment, validate_options,
 };
 use crate::{
     Error, Result,
@@ -80,6 +80,27 @@ impl Mask {
     }
 }
 
+struct Exposure<'a> {
+    mask: &'a Mask,
+    weights: Option<super::exposure::WeightedExposure>,
+}
+
+impl<'a> Exposure<'a> {
+    fn new(mask: &'a Mask, weights: Option<&BackgroundWeights>, contig: &str) -> Self {
+        Self {
+            mask,
+            weights: weights.map(|weights| weights.exposure(contig, &mask.ranges)),
+        }
+    }
+
+    fn mass(&self, start: u64, end: u64) -> [u128; 2] {
+        self.weights.as_ref().map_or_else(
+            || [u128::from(self.mask.callable(start, end)); 2],
+            |weights| weights.mass(start, end),
+        )
+    }
+}
+
 struct CutIndex {
     positions: Vec<u64>,
     prefix: Vec<[u64; 2]>,
@@ -123,6 +144,19 @@ pub fn call_local_peaks<'a>(
     excluded: &[Feature],
     radii: &[u64],
 ) -> Result<Vec<LocalPeak>> {
+    call_local_peaks_with_weights(fragments, genome_sizes, options, excluded, radii, None)
+}
+
+/// Use externally supplied exposure to account for local variation in the
+/// background insertion rate. The exposure track must match the genome.
+pub fn call_local_peaks_with_weights<'a>(
+    fragments: impl IntoIterator<Item = FragmentRef<'a>>,
+    genome_sizes: &[(String, u64)],
+    options: &PeakOptions,
+    excluded: &[Feature],
+    radii: &[u64],
+    weights: Option<&BackgroundWeights>,
+) -> Result<Vec<LocalPeak>> {
     validate_options(options)?;
     if radii.is_empty() || radii.contains(&0) {
         return Err(invalid(
@@ -130,6 +164,9 @@ pub fn call_local_peaks<'a>(
         ));
     }
     let lengths = contig_lengths(genome_sizes)?;
+    if let Some(weights) = weights {
+        weights.check_genome(&lengths)?;
+    }
     lengths
         .values()
         .try_fold(0_u64, |sum, length| sum.checked_add(*length))
@@ -186,7 +223,7 @@ pub fn call_local_peaks<'a>(
             analyze_contig(
                 name,
                 len,
-                masks.get(name).unwrap_or(&empty_mask),
+                Exposure::new(masks.get(name).unwrap_or(&empty_mask), weights, name),
                 std::mem::take(&mut cuts),
                 options,
                 radii,
@@ -205,7 +242,7 @@ pub fn call_local_peaks<'a>(
         analyze_contig(
             contig,
             length,
-            masks.get(contig).unwrap_or(&empty_mask),
+            Exposure::new(masks.get(contig).unwrap_or(&empty_mask), weights, contig),
             cuts,
             options,
             radii,
@@ -233,7 +270,7 @@ pub fn call_local_peaks<'a>(
 fn analyze_contig(
     contig: &str,
     length: u64,
-    mask: &Mask,
+    exposure: Exposure<'_>,
     cuts: BTreeMap<u64, [u64; 2]>,
     options: &PeakOptions,
     radii: &[u64],
@@ -252,27 +289,26 @@ fn analyze_contig(
             first = stop;
             continue;
         }
-        let callable = mask.callable(start, end);
+        let bin_mass = exposure.mass(start, end);
         let mut per_endpoint = [0.0_f64; 2];
         let mut testable = true;
         for &radius in radii {
             let left = start.saturating_sub(radius);
             let right = end.saturating_add(radius).min(length);
-            let exposure = mask.callable(left, right);
-            if exposure == callable {
+            let local_mass = exposure.mass(left, right);
+            if local_mass == bin_mass {
                 testable = false;
                 break;
             }
             // Condition on the observed counts in this bin and its flanks together.
-            // Under a uniform local rate, an event in this area has probability
-            // callable_bases_in_bin / callable_bases_in_test_area of being in the bin.
-            let probability = callable as f64 / exposure as f64;
+            // Under the supplied local rate, condition an endpoint on lying
+            // in the neighborhood and use the bin's fraction of its mass.
             let totals = index.counts(index.lower_bound(left), index.lower_bound(right));
             for endpoint in 0..2 {
                 per_endpoint[endpoint] = per_endpoint[endpoint].max(binomial_bound(
                     totals[endpoint],
                     counts[endpoint],
-                    probability,
+                    bin_mass[endpoint] as f64 / local_mass[endpoint] as f64,
                 ));
             }
         }
@@ -290,7 +326,8 @@ fn analyze_contig(
                 })
                 .expect("occupied bin");
             let summit = index.positions[summit_index];
-            let (left, right) = mask
+            let (left, right) = exposure
+                .mask
                 .callable_segment(summit, length)
                 .expect("indexed insertion is callable");
             let refined_first = first.max(index.lower_bound(left));
