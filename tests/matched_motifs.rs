@@ -259,3 +259,42 @@ fn declared_motif_panel_counts_zero_hit_hypotheses_in_both_tests() -> Result<()>
     assert!(!path.join("outside").exists());
     Ok(())
 }
+
+#[test]
+fn balance_distinguishes_different_constant_groups_from_equal_constants() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path();
+    fs::write(path.join("background"), "s1\ns2\nc1\nc2\n")?;
+    fs::write(path.join("selected"), "s1\ns2\n")?;
+    fs::write(path.join("occurrences"), "peak_id\tmotif_id\ns1\tx\n")?;
+    fs::write(
+        path.join("covariates"),
+        format!(
+            "{HEADER}s1\t0.21\t200\t1\t0.85\t0\ns2\t0.21\t200\t1\t0.85\t0\nc1\t0.29\t200\t1\t0.85\t0\nc2\t0.29\t200\t1\t0.85\t0\n"
+        ),
+    )?;
+    run(
+        path,
+        "result",
+        &[
+            "--peak-covariates",
+            "covariates",
+            "--balance-out",
+            "balance",
+        ],
+        true,
+    )?;
+    let result = fs::read_to_string(path.join("balance"))?;
+    let report = rows(&result);
+    assert_eq!(&report["gc"][7..9], ["NA", "NA"]);
+    assert!((report["gc"][10].parse::<f64>().unwrap() + 0.08).abs() < 1e-14);
+    assert_eq!(
+        &report["gc"][11..],
+        ["different_constants", "different_constants"]
+    );
+    assert_eq!(
+        &report["promoter"][11..],
+        ["equal_constants", "equal_constants"]
+    );
+    Ok(())
+}

@@ -53,7 +53,10 @@ selected fraction assigned to their stratum, divided by the available
 controls in that stratum. Standardized mean differences use the pooled
 unmatched population standard deviation for both comparisons. Constant
 pooled measurements are reported as `NA` in the standardized columns.
-The report retains the random seed and bin settings in its first line.
+Signed mean differences remain available on the input covariate scale.
+Diagnostic labels distinguish equal and differing constants and flag
+standardized differences with magnitude exceeding 0.1. This threshold
+is descriptive and does not modify the test. The report retains the random seed and bin settings in its first line.
 
 The randomization test assumes label exchangeability conditional on the
 strata. Correlated or overlapping peaks and confounding within coarse bins

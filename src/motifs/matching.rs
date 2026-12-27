@@ -271,21 +271,40 @@ impl Balance {
         )?;
         writeln!(
             writer,
-            "covariate\tselected_peaks\tall_control_peaks\tmatched_control_peaks\tmatched_strata\tselected_mean\tunmatched_control_mean\tweighted_matched_control_mean\tunmatched_smd\tmatched_smd"
+            "covariate\tselected_peaks\tall_control_peaks\tmatched_control_peaks\tmatched_strata\tselected_mean\tunmatched_control_mean\tweighted_matched_control_mean\tunmatched_smd\tmatched_smd\tunmatched_mean_difference\tmatched_mean_difference\tunmatched_balance\tmatched_balance"
         )?;
         for (j, name) in COVARIATES.iter().enumerate() {
             let standardizer =
                 ((self.selected.variance(j) + self.controls.variance(j)) * 0.5).sqrt();
-            let difference = |control_mean: f64| {
-                if standardizer > 0.0 {
-                    ((self.selected.mean[j] - control_mean) / standardizer).to_string()
+            let compare = |control_mean: f64| {
+                let delta = self.selected.mean[j] - control_mean;
+                let tolerance = 32.0
+                    * f64::EPSILON
+                    * self.selected.mean[j].abs().max(control_mean.abs()).max(1.0);
+                let (standardized, status) = if standardizer > 0.0 {
+                    let standardized = delta / standardizer;
+                    let status = if standardized.abs() > 0.1 {
+                        "imbalance"
+                    } else {
+                        "within_smd_0.1"
+                    };
+                    (standardized.to_string(), status)
                 } else {
-                    "NA".into()
-                }
+                    let status = if delta.abs() > tolerance {
+                        "different_constants"
+                    } else {
+                        "equal_constants"
+                    };
+                    ("NA".into(), status)
+                };
+                (delta, standardized, status)
             };
+            let (unmatched_delta, unmatched_smd, unmatched_balance) =
+                compare(self.controls.mean[j]);
+            let (matched_delta, matched_smd, matched_balance) = compare(self.weighted_controls[j]);
             writeln!(
                 writer,
-                "{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{unmatched_smd}\t{matched_smd}\t{unmatched_delta}\t{matched_delta}\t{unmatched_balance}\t{matched_balance}",
                 self.selected.count,
                 self.controls.count,
                 self.matched_controls,
@@ -293,8 +312,6 @@ impl Balance {
                 self.selected.mean[j],
                 self.controls.mean[j],
                 self.weighted_controls[j],
-                difference(self.controls.mean[j]),
-                difference(self.weighted_controls[j]),
             )?;
         }
         writer.flush()?;
