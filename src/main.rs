@@ -1068,6 +1068,22 @@ fn run_workflow(options: RunFiles) -> Result<()> {
             options.min_tss_enrichment,
             &qc_dir,
         )?;
+        if !options.tfidf && options.lsi_components.is_none() {
+            return matrix::spool_features(
+                &cache,
+                &peaks,
+                &MatrixOptions {
+                    counting: options.counting,
+                    coordinates: options.coordinates,
+                    weight_by_support: false,
+                },
+                Some(&retained),
+                options.blocks,
+                Some(&sizes),
+                options.deduplication,
+            )?
+            .write_mex(&root.join("matrix"));
+        }
         let counts = matrix::from_cache(
             &cache,
             &peaks,
@@ -2019,6 +2035,22 @@ fn run(command: Command) -> Result<()> {
                         validate_feature_bounds(&features, sizes)?;
                     }
                     check_regions(&cache, &features, "matrix features")?;
+                    if matches!(format, MatrixFormat::Mex | MatrixFormat::MatrixMarket) {
+                        let spool = matrix::spool_features(
+                            &cache,
+                            &features,
+                            &options,
+                            None,
+                            blocks,
+                            sizes,
+                            deduplication,
+                        )?;
+                        return if matches!(format, MatrixFormat::Mex) {
+                            spool.write_mex(&out)
+                        } else {
+                            output(&out, |w| spool.write_matrix_market(w))
+                        };
+                    }
                     matrix::from_cache(&cache, &features, &options, None, blocks)?
                 }
                 (MatrixType::Tiles, None, Some(sizes), Some(width)) => {

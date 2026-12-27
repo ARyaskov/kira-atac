@@ -55,13 +55,14 @@ fn add(
     )
 }
 
-fn collect(
+fn visit_columns(
     cache: &Cache,
     nrows: usize,
     keep: Option<&HashSet<String>>,
     blocks: Blocks,
     hit: impl Fn(&mut Accumulator, FragmentRef<'_>) -> Result<()> + Sync,
-) -> Result<(Csc<u64>, Vec<String>)> {
+    mut emit: impl FnMut(&str, Column) -> Result<()>,
+) -> Result<()> {
     if blocks.block_cells == 0 || blocks.threads == 0 || blocks.threads > 256 {
         return Err(Error::Invalid(
             "expected positive cell block size and 1 to 256 threads".into(),
@@ -71,10 +72,6 @@ fn collect(
         return Err(Error::Invalid("feature axis exceeds u32 capacity".into()));
     }
     let names = cache.barcode_names();
-    let mut offsets = vec![0];
-    let mut rows = Vec::new();
-    let mut values = Vec::new();
-    let mut barcodes = Vec::new();
     for (block, labels) in names.chunks(blocks.block_cells).enumerate() {
         let first = block * blocks.block_cells;
         let work = |start: usize, end: usize| -> Result<Vec<(usize, Column)>> {
@@ -93,18 +90,14 @@ fn collect(
             }
             Ok(columns)
         };
-        let mut append = |columns: Vec<(usize, Column)>| {
+        let mut append = |columns: Vec<(usize, Column)>| -> Result<()> {
             for (id, column) in columns {
-                barcodes.push(names[id].clone());
-                for (row, value) in column {
-                    rows.push(row);
-                    values.push(value);
-                }
-                offsets.push(rows.len() as u64);
+                emit(&names[id], column)?;
             }
+            Ok(())
         };
         if blocks.threads == 1 || labels.len() == 1 {
-            append(work(first, first + labels.len())?);
+            append(work(first, first + labels.len())?)?;
         } else {
             std::thread::scope(|scope| -> Result<()> {
                 let step = labels.len().div_ceil(blocks.threads);
@@ -119,18 +112,37 @@ fn collect(
                     append(
                         job.join()
                             .map_err(|_| Error::Invalid("cell worker panicked".into()))??,
-                    );
+                    )?;
                 }
                 Ok(())
             })?;
         }
     }
+    Ok(())
+}
+fn collect(
+    cache: &Cache,
+    nrows: usize,
+    keep: Option<&HashSet<String>>,
+    blocks: Blocks,
+    hit: impl Fn(&mut Accumulator, FragmentRef<'_>) -> Result<()> + Sync,
+) -> Result<(Csc<u64>, Vec<String>)> {
+    let (mut offsets, mut rows, mut values, mut barcodes) =
+        (vec![0], Vec::new(), Vec::new(), Vec::new());
+    visit_columns(cache, nrows, keep, blocks, hit, |name, column| {
+        barcodes.push(name.to_string());
+        for (row, value) in column {
+            rows.push(row);
+            values.push(value);
+        }
+        offsets.push(rows.len() as u64);
+        Ok(())
+    })?;
     Ok((
         Csc::new(nrows, barcodes.len(), offsets, rows, values)?,
         barcodes,
     ))
 }
-
 /// Build a feature matrix directly from the cache's per-cell posting lists.
 pub fn from_cache(
     cache: &Cache,
@@ -146,15 +158,7 @@ pub fn from_cache(
     validate_labels(features, &[])?;
     let index = FeatureIndex::new(features)?;
     let (counts, barcodes) = collect(cache, features.len(), keep, blocks, |column, f| {
-        let visitor = |row, start, end| match add(column, options, f, row, start, end) {
-            Ok(()) => ControlFlow::Continue(()),
-            Err(e) => ControlFlow::Break(e),
-        };
-        // A body overlap is necessary for all five strategies. Evaluate both endpoints once.
-        if let ControlFlow::Break(e) = index.visit(f.contig, f.start, f.end, visitor) {
-            return Err(e);
-        }
-        Ok(())
+        count_feature(&index, options, column, f)
     })?;
     Ok(AccessibilityMatrix {
         features: features.to_vec(),
@@ -164,6 +168,117 @@ pub fn from_cache(
     })
 }
 
+fn count_feature(
+    index: &FeatureIndex,
+    options: &MatrixOptions,
+    column: &mut Accumulator,
+    f: FragmentRef<'_>,
+) -> Result<()> {
+    let visitor = |row, start, end| match add(column, options, f, row, start, end) {
+        Ok(()) => ControlFlow::Continue(()),
+        Err(e) => ControlFlow::Break(e),
+    };
+    // A body overlap is necessary for all five strategies. Evaluate both endpoints once.
+    if let ControlFlow::Break(e) = index.visit(f.contig, f.start, f.end, visitor) {
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Staged Matrix Market body. Only the current ordered block and axis labels are resident.
+pub struct MatrixSpool<'a> {
+    features: &'a [Feature],
+    barcodes: Vec<String>,
+    body: File,
+    nnz: u64,
+    provenance: crate::provenance::Provenance,
+}
+impl MatrixSpool<'_> {
+    pub fn write_matrix_market(&self, mut writer: impl Write) -> Result<()> {
+        use std::io::Seek;
+        writeln!(writer, "%%MatrixMarket matrix coordinate integer general")?;
+        writeln!(
+            writer,
+            "{} {} {}",
+            self.features.len(),
+            self.barcodes.len(),
+            self.nnz
+        )?;
+        let mut body = &self.body;
+        body.rewind()?;
+        std::io::copy(&mut body, &mut writer)?;
+        writer.flush()?;
+        Ok(())
+    }
+    pub fn write_mex(&self, dir: &Path) -> Result<()> {
+        write_mex_bundle(
+            self.features,
+            &self.barcodes,
+            dir,
+            |w| self.write_matrix_market(w),
+            |path| {
+                crate::provenance::write(
+                    path,
+                    self.features,
+                    &self.barcodes,
+                    "raw_counts",
+                    Some(&self.provenance),
+                )
+            },
+        )
+    }
+}
+
+pub fn spool_features<'a>(
+    cache: &Cache,
+    features: &'a [Feature],
+    options: &MatrixOptions,
+    keep: Option<&HashSet<String>>,
+    blocks: Blocks,
+    sizes: Option<&[(String, u64)]>,
+    deduplication: crate::provenance::Deduplication,
+) -> Result<MatrixSpool<'a>> {
+    validate_options(options)?;
+    validate_labels(features, &[])?;
+    let mut provenance = crate::provenance::Provenance::new(options);
+    provenance.source(cache, sizes)?;
+    provenance.deduplication = cache.resolved_deduplication(deduplication)?;
+    let index = FeatureIndex::new(features)?;
+    let mut barcodes = Vec::new();
+    let mut nnz = 0u64;
+    let mut body = tempfile::tempfile()?;
+    let mut writer = BufWriter::new(&mut body);
+    visit_columns(
+        cache,
+        features.len(),
+        keep,
+        blocks,
+        |column, f| count_feature(&index, options, column, f),
+        |name, column| {
+            barcodes.push(name.to_string());
+            checked_add(&mut nnz, column.len() as u64)?;
+            for (row, value) in column {
+                writeln!(
+                    writer,
+                    "{} {} {}",
+                    u64::from(row) + 1,
+                    barcodes.len(),
+                    value
+                )?;
+            }
+            Ok(())
+        },
+    )?;
+    writer.flush()?;
+    drop(writer);
+    Ok(MatrixSpool {
+        features,
+        barcodes,
+        body,
+        nnz,
+        provenance,
+    })
+}
 /// Compact tile axis. Only the current exported label needs string storage.
 pub struct TileMatrix<'a> {
     sizes: &'a [(String, u64)],

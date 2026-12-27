@@ -76,6 +76,19 @@ fn numeric_cell_blocks_match_the_interval_oracle_for_all_units() -> Result<()> {
                 },
             ] {
                 let observed = matrix::from_cache(&cache, &features, &options, None, blocks)?;
+                let spool = matrix::spool_features(
+                    &cache,
+                    &features,
+                    &options,
+                    None,
+                    blocks,
+                    None,
+                    Default::default(),
+                )?;
+                let (mut streamed, mut expected) = (Vec::new(), Vec::new());
+                spool.write_matrix_market(&mut streamed)?;
+                oracle.write_matrix_market(&mut expected)?;
+                assert_eq!(streamed, expected);
                 assert_eq!(observed, oracle);
                 assert_eq!(observed.view().segment(2).unwrap().0.len(), 0);
             }
