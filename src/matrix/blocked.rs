@@ -1,0 +1,162 @@
+//! Collect complete cell columns in bounded, ordered batches.
+use super::*;
+use crate::cache::Cache;
+use std::collections::HashSet;
+
+#[derive(Clone, Copy, Debug, clap::Args)]
+pub struct Blocks {
+    /// Maximum cells accumulated before the next ordered CSC append.
+    #[arg(long, default_value_t = 1024)]
+    pub block_cells: usize,
+    /// Upper bound on worker threads for independent cell ranges.
+    #[arg(long, default_value_t = 1)]
+    pub threads: usize,
+}
+impl Default for Blocks {
+    fn default() -> Self {
+        Self {
+            block_cells: 1024,
+            threads: 1,
+        }
+    }
+}
+type Column = Vec<(u32, u64)>;
+type Accumulator = HashMap<u32, u64>;
+
+fn add(
+    column: &mut Accumulator,
+    options: &MatrixOptions,
+    f: FragmentRef<'_>,
+    row: usize,
+    start: u64,
+    end: u64,
+) -> Result<()> {
+    let amount = contribution(options.counting, f, start, end);
+    if amount == 0 {
+        return Ok(());
+    }
+    let entry = column
+        .entry(u32::try_from(row).map_err(numeric_error)?)
+        .or_default();
+    if options.counting == CountingStrategy::Binary {
+        *entry = 1;
+        return Ok(());
+    }
+    let scale = if options.weight_by_support {
+        f.support
+    } else {
+        1
+    };
+    checked_add(
+        entry,
+        amount
+            .checked_mul(scale)
+            .ok_or_else(|| Error::Invalid("weighted count overflow".into()))?,
+    )
+}
+
+fn collect(
+    cache: &Cache,
+    nrows: usize,
+    keep: Option<&HashSet<String>>,
+    blocks: Blocks,
+    hit: impl Fn(&mut Accumulator, FragmentRef<'_>) -> Result<()> + Sync,
+) -> Result<(Csc<u64>, Vec<String>)> {
+    if blocks.block_cells == 0 || blocks.threads == 0 || blocks.threads > 256 {
+        return Err(Error::Invalid(
+            "expected positive cell block size and 1 to 256 threads".into(),
+        ));
+    }
+    if nrows > u32::MAX as usize {
+        return Err(Error::Invalid("feature axis exceeds u32 capacity".into()));
+    }
+    let names = cache.barcode_names();
+    let mut offsets = vec![0];
+    let mut rows = Vec::new();
+    let mut values = Vec::new();
+    let mut barcodes = Vec::new();
+    for (block, labels) in names.chunks(blocks.block_cells).enumerate() {
+        let first = block * blocks.block_cells;
+        let work = |start: usize, end: usize| -> Result<Vec<(usize, Column)>> {
+            let mut accumulator = Accumulator::new();
+            let mut columns = Vec::new();
+            for (id, barcode) in names.iter().enumerate().take(end).skip(start) {
+                if keep.is_some_and(|set| !set.contains(barcode)) {
+                    continue;
+                }
+                for f in cache.by_cell_id(id) {
+                    hit(&mut accumulator, f)?;
+                }
+                let mut column: Column = accumulator.drain().collect();
+                column.sort_unstable_by_key(|entry| entry.0);
+                columns.push((id, column));
+            }
+            Ok(columns)
+        };
+        let mut append = |columns: Vec<(usize, Column)>| {
+            for (id, column) in columns {
+                barcodes.push(names[id].clone());
+                for (row, value) in column {
+                    rows.push(row);
+                    values.push(value);
+                }
+                offsets.push(rows.len() as u64);
+            }
+        };
+        if blocks.threads == 1 || labels.len() == 1 {
+            append(work(first, first + labels.len())?);
+        } else {
+            std::thread::scope(|scope| -> Result<()> {
+                let step = labels.len().div_ceil(blocks.threads);
+                let mut jobs = Vec::new();
+                for start in (first..first + labels.len()).step_by(step) {
+                    let work = &work;
+                    jobs.push(std::thread::Builder::new().spawn_scoped(scope, move || {
+                        work(start, (start + step).min(first + labels.len()))
+                    })?);
+                }
+                for job in jobs {
+                    append(
+                        job.join()
+                            .map_err(|_| Error::Invalid("cell worker panicked".into()))??,
+                    );
+                }
+                Ok(())
+            })?;
+        }
+    }
+    Ok((
+        Csc::new(nrows, barcodes.len(), offsets, rows, values)?,
+        barcodes,
+    ))
+}
+
+/// Build a feature matrix directly from the cache's per-cell posting lists.
+pub fn from_cache(
+    cache: &Cache,
+    features: &[Feature],
+    options: &MatrixOptions,
+    keep: Option<&HashSet<String>>,
+    blocks: Blocks,
+) -> Result<AccessibilityMatrix> {
+    validate_options(options)?;
+    validate_labels(features, &[])?;
+    let index = FeatureIndex::new(features)?;
+    let (counts, barcodes) = collect(cache, features.len(), keep, blocks, |column, f| {
+        let visitor = |row, start, end| match add(column, options, f, row, start, end) {
+            Ok(()) => ControlFlow::Continue(()),
+            Err(e) => ControlFlow::Break(e),
+        };
+        // A body overlap is necessary for all five strategies. Evaluate both endpoints once.
+        if let ControlFlow::Break(e) = index.visit(f.contig, f.start, f.end, visitor) {
+            return Err(e);
+        }
+        Ok(())
+    })?;
+    Ok(AccessibilityMatrix {
+        features: features.to_vec(),
+        barcodes,
+        counts,
+        provenance: Some(crate::provenance::Provenance::new(options)),
+    })
+}

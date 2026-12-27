@@ -1,0 +1,52 @@
+use kira_atac::{
+    Result,
+    cache::{Cache, CacheMetadata},
+    fragment::{CoordinateState, FragmentReader},
+    matrix::{self, Blocks, CountingStrategy::*, MatrixOptions},
+};
+#[test]
+fn numeric_cell_blocks_match_the_interval_oracle_for_all_units() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("c");
+    let rows =
+        FragmentReader::new(&b"c\t0\t5\tA\t3\nc\t2\t3\tB\t1\nc\t1\t2\tA\t1\nc\t9\t10\tC\t1\n"[..])?
+            .collect::<Result<Vec<_>>>()?;
+    let coordinates = CoordinateState::Tn5Adjusted;
+    Cache::write_new(
+        &path,
+        &CacheMetadata {
+            sample: "s".into(),
+            reference: "r".into(),
+            library: "l".into(),
+            coordinate_state: coordinates,
+        },
+        &rows,
+    )?;
+    let cache = Cache::open(path)?;
+    let features = matrix::read_bed(&b"c\t2\t3\tx\nc\t0\t4\ty\nc\t0\t6\tz\n"[..])?;
+    for counting in [Fragment, Insertion, PairedInsertion, Coverage, Binary] {
+        for weight_by_support in [false, true] {
+            if weight_by_support && counting == Binary {
+                continue;
+            }
+            let options = MatrixOptions {
+                counting,
+                coordinates,
+                weight_by_support,
+            };
+            let oracle = matrix::build(&rows, &features, &options)?;
+            for blocks in [
+                Blocks::default(),
+                Blocks {
+                    block_cells: 2,
+                    threads: 2,
+                },
+            ] {
+                let observed = matrix::from_cache(&cache, &features, &options, None, blocks)?;
+                assert_eq!(observed, oracle);
+                assert_eq!(observed.view().segment(2).unwrap().0.len(), 0);
+            }
+        }
+    }
+    Ok(())
+}

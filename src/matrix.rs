@@ -1,5 +1,7 @@
 //! Exact sparse accessibility counts with a feature-by-cell biological orientation.
 
+mod blocked;
+pub use blocked::{Blocks, from_cache};
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{BufRead, BufWriter, Write};

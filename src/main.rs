@@ -403,6 +403,8 @@ enum Command {
     },
     /// Construct a sparse features-by-cells matrix from a KATAC cache.
     Matrix {
+        #[command(flatten)]
+        blocks: matrix::Blocks,
         /// Declare whether duplicate fragment rows were collapsed upstream.
         #[arg(long, value_enum, default_value = "unknown")]
         deduplication: Deduplication,
@@ -431,6 +433,8 @@ enum Command {
 
 #[derive(Args)]
 struct RunFiles {
+    #[command(flatten)]
+    blocks: matrix::Blocks,
     #[command(flatten)]
     stream: StreamOptions,
     #[arg(long, value_enum, default_value = "unknown")]
@@ -948,16 +952,16 @@ fn run_workflow(options: RunFiles) -> Result<()> {
             options.min_tss_enrichment,
             &qc_dir,
         )?;
-        let counts = matrix::build_from(
-            cache
-                .fragments()
-                .filter(|row| retained.contains(row.barcode)),
+        let counts = matrix::from_cache(
+            &cache,
             &peaks,
             &MatrixOptions {
                 counting: options.counting,
                 coordinates: options.coordinates,
                 weight_by_support: false,
             },
+            Some(&retained),
+            options.blocks,
         )?;
         let counts = counts.with_source(&cache, Some(&sizes), options.deduplication)?;
         counts.write_mex(&root.join("matrix"))?;
@@ -1348,14 +1352,16 @@ fn run(command: Command) -> Result<()> {
                 GeneRegion::GeneBodyPlusPromoter => ActivityRegion::GeneBodyAndPromoter,
             };
             let features = gene_activity::regions(input(&genes)?, &sizes, region, upstream)?;
-            let matrix = matrix::build_from(
-                cache.fragments(),
+            let matrix = matrix::from_cache(
+                &cache,
                 &features,
                 &MatrixOptions {
                     counting,
                     weight_by_support: false,
                     coordinates: cache.metadata().coordinate_state,
                 },
+                None,
+                Default::default(),
             )?;
             write_directory(&out, |directory| {
                 output(&directory.join("activity.mtx"), |writer| {
@@ -1734,6 +1740,7 @@ fn run(command: Command) -> Result<()> {
             })?;
         }
         Command::Matrix {
+            blocks,
             deduplication,
             contig_aliases,
             input: path,
@@ -1765,7 +1772,7 @@ fn run(command: Command) -> Result<()> {
                         validate_feature_bounds(&features, sizes)?;
                     }
                     check_regions(&cache, &features, "matrix features")?;
-                    matrix::build_from(cache.fragments(), &features, &options)?
+                    matrix::from_cache(&cache, &features, &options, None, blocks)?
                 }
                 (MatrixType::Tiles, None, Some(sizes), Some(width)) => {
                     matrix::build_tiles_from(cache.fragments(), sizes, width, &options)?
