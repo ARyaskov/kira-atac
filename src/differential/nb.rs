@@ -109,9 +109,8 @@ impl FeatureCounts {
         let matrix = comparison.matrix;
         let mut offsets = vec![0; matrix.features().len() + 1];
         for &column in &comparison.columns {
-            for &row in &matrix.row_indices()
-                [matrix.column_offsets()[column]..matrix.column_offsets()[column + 1]]
-            {
+            for &row in matrix.view().segment(column).expect("selected column").0 {
+                let row = row as usize;
                 offsets[row + 1] += usize::from(comparison.contains_feature[row]);
             }
         }
@@ -121,10 +120,11 @@ impl FeatureCounts {
         let mut cursors = offsets[..offsets.len() - 1].to_vec();
         let mut entries = vec![(0, 0); *offsets.last().expect("terminal feature offset")];
         for (sample, &column) in comparison.columns.iter().enumerate() {
-            for entry in matrix.column_offsets()[column]..matrix.column_offsets()[column + 1] {
-                let row = matrix.row_indices()[entry];
+            let (indices, counts) = matrix.view().segment(column).expect("selected column");
+            for (&index, &count) in indices.iter().zip(counts) {
+                let row = index as usize;
                 if comparison.contains_feature[row] {
-                    entries[cursors[row]] = (sample, matrix.values()[entry]);
+                    entries[cursors[row]] = (sample, count);
                     cursors[row] += 1;
                 }
             }

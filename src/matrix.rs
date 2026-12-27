@@ -126,6 +126,7 @@ impl PartialEq for AccessibilityMatrix {
 impl Eq for AccessibilityMatrix {}
 
 impl AccessibilityMatrix {
+    #[cfg(test)]
     pub(crate) fn from_csc(
         features: Vec<Feature>,
         barcodes: Vec<String>,
@@ -198,6 +199,11 @@ impl AccessibilityMatrix {
 
     pub fn barcodes(&self) -> &[String] {
         &self.barcodes
+    }
+
+    #[cfg(test)]
+    pub(crate) fn widened_indices(&self) -> bool {
+        self.counts.rows.get().is_some() || self.counts.offsets.get().is_some()
     }
 
     pub fn column_offsets(&self) -> &[usize] {

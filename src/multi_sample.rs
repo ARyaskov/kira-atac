@@ -110,14 +110,14 @@ pub fn merge<'a>(
             );
             entries.sort_unstable_by_key(|&(row, _)| row);
             for &(row, count) in &entries {
-                rows.push(row);
+                rows.push(u32::try_from(row).map_err(crate::matrix::numeric_error)?);
                 counts.push(count);
             }
-            offsets.push(rows.len());
+            offsets.push(rows.len() as u64);
         }
     }
 
-    let mut matrix = AccessibilityMatrix::from_csc(features, barcodes, offsets, rows, counts)?;
+    let mut matrix = AccessibilityMatrix::from_compact(features, barcodes, offsets, rows, counts)?;
     matrix.provenance = provenance;
     Ok(MergedMatrix {
         matrix,

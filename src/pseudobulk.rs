@@ -155,15 +155,13 @@ pub fn aggregate(
         if cells.len() < min_cells {
             continue;
         }
-        let mut feature_totals = BTreeMap::<usize, u64>::new();
+        let mut feature_totals = BTreeMap::<u32, u64>::new();
         for &cell in &cells {
-            let range = matrix.column_offsets()[cell]..matrix.column_offsets()[cell + 1];
-            for entry in range {
-                let total = feature_totals
-                    .entry(matrix.row_indices()[entry])
-                    .or_default();
+            let (rows, counts) = matrix.view().segment(cell).expect("assigned cell");
+            for (&row, &count) in rows.iter().zip(counts) {
+                let total = feature_totals.entry(row).or_default();
                 *total = total
-                    .checked_add(matrix.values()[entry])
+                    .checked_add(count)
                     .ok_or_else(|| invalid("pseudobulk feature count overflow"))?;
             }
         }
@@ -171,14 +169,14 @@ pub fn aggregate(
             row_indices.push(row);
             values.push(count);
         }
-        column_offsets.push(values.len());
+        column_offsets.push(values.len() as u64);
         group_ids.push(format!("group-{}", group_ids.len() + 1));
         groups.push((keys, cells.len()));
     }
     if groups.is_empty() {
         return Err(invalid("no pseudobulk groups meet the minimum cell count"));
     }
-    let mut counts = AccessibilityMatrix::from_csc(
+    let mut counts = AccessibilityMatrix::from_compact(
         matrix.features().to_vec(),
         group_ids,
         column_offsets,
@@ -222,6 +220,7 @@ mod tests {
         ).unwrap();
         let result = aggregate(&matrix, &metadata, &["cell_type".into()], 1).unwrap();
         assert_eq!(result.counts.values(), &[5, 16_777_220]);
+        assert!(!matrix.widened_indices());
         let mut groups = Vec::new();
         result.write_groups(&mut groups).unwrap();
         assert_eq!(

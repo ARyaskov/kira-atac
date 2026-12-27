@@ -191,8 +191,8 @@ pub fn test(
 
 fn log_normalize(matrix: &AccessibilityMatrix) -> Result<Vec<f64>> {
     let mut normalized = Vec::with_capacity(matrix.values().len());
-    for (column, bounds) in matrix.column_offsets().windows(2).enumerate() {
-        let values = &matrix.values()[bounds[0]..bounds[1]];
+    for (column, bounds) in matrix.view().indptr().windows(2).enumerate() {
+        let values = &matrix.values()[bounds[0] as usize..bounds[1] as usize];
         // A u64 value per entry and a machine-sized slice length fit in u128.
         let total: u128 = values.iter().copied().map(u128::from).sum();
         if total == 0 {
@@ -221,14 +221,14 @@ fn summarize(
     for group in means.iter_mut() {
         group.fill(0.0);
     }
-    for (range, &treated) in matrix.column_offsets().windows(2).zip(labels) {
+    for (range, &treated) in matrix.view().indptr().windows(2).zip(labels) {
         let sums = &mut means[usize::from(treated)];
-        let positions = range[0]..range[1];
-        for (&row, &value) in matrix.row_indices()[positions.clone()]
+        let positions = range[0] as usize..range[1] as usize;
+        for (&row, &value) in matrix.view().indices()[positions.clone()]
             .iter()
             .zip(&values[positions])
         {
-            sums[row] += value;
+            sums[row as usize] += value;
         }
     }
     for (group, size) in means.iter_mut().zip(group_sizes) {

@@ -246,8 +246,11 @@ impl<'a> Comparison<'a> {
                 .iter()
                 .map(|name| number(samples.value(sample_id, name)?, name, sample_id))
                 .collect::<Result<Vec<_>>>()?;
-            let bounds = matrix.column_offsets();
-            let depth: u128 = matrix.values()[bounds[column]..bounds[column + 1]]
+            let depth: u128 = matrix
+                .view()
+                .segment(column)
+                .expect("selected column")
+                .1
                 .iter()
                 .copied()
                 .map(u128::from)
@@ -317,10 +320,10 @@ impl<'a> Comparison<'a> {
         }
         let mut row_totals = vec![(0u128, 0usize); matrix.features().len()];
         for column in &columns {
-            let bounds = matrix.column_offsets();
-            for entry in bounds[*column]..bounds[*column + 1] {
-                let stat = &mut row_totals[matrix.row_indices()[entry]];
-                stat.0 += u128::from(matrix.values()[entry]);
+            let (indices, values) = matrix.view().segment(*column).expect("selected column");
+            for (&index, &value) in indices.iter().zip(values) {
+                let stat = &mut row_totals[index as usize];
+                stat.0 += u128::from(value);
                 stat.1 += 1;
             }
         }
@@ -353,13 +356,12 @@ impl<'a> Comparison<'a> {
         let mut indices = Vec::new();
         let mut values = Vec::new();
         for &column in &self.columns {
-            let bounds = matrix.column_offsets();
-            let range = bounds[column]..bounds[column + 1];
-            indices.extend_from_slice(&matrix.row_indices()[range.clone()]);
-            values.extend_from_slice(&matrix.values()[range]);
-            offsets.push(indices.len());
+            let (rows, counts) = matrix.view().segment(column).expect("selected column");
+            indices.extend_from_slice(rows);
+            values.extend_from_slice(counts);
+            offsets.push(indices.len() as u64);
         }
-        let mut subset = AccessibilityMatrix::from_csc(
+        let mut subset = AccessibilityMatrix::from_compact(
             matrix.features().to_vec(),
             self.columns
                 .iter()
