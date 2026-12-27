@@ -11,6 +11,17 @@ from tempfile import TemporaryDirectory
 def verify(binary, root):
     builder = Path(__file__).with_name("make_sequence_exposure.py")
     (root / "ref.fa").write_text(">c\nAACCNGTT\n")
+    estimator = Path(__file__).with_name("fit_sequence_exposure.py")
+    (root / "control-cuts.bed").write_text(
+        "c\t0\t1\tx\t0\t+\nc\t3\t4\ty\t0\t-\n"
+        "c\t6\t7\tz\t0\t+\nc\t6\t7\tw\t0\t+\n")
+    (root / "callable.bed").write_text("c\t0\t4\n")
+    rates = subprocess.check_output([sys.executable, estimator, "ref.fa",
+                                     "control-cuts.bed", "callable.bed", "--k", "1"],
+                                    cwd=root, text=True)
+    # A left cut over A and a right cut over C contribute to A and G.
+    # Two cuts outside the callable BED are excluded from the numerator.
+    assert rates == "kmer\trelative_rate\nA\t1.3333333333333333\nC\t0.66666666666666663\nG\t1.3333333333333333\nT\t0.66666666666666663\n"
     observed = root / "weights.tsv"
     for rates, expected in [
         (["1", "2", "3", "4"], "c\t0\t2\t1000\t4000\nc\t2\t4\t2000\t3000\n"
