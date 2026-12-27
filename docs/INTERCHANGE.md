@@ -26,7 +26,7 @@ sidecars and matrix manifest for provenance-sensitive analyses.
 
 ## AnnData H5AD and Zarr
 
-Supply an existing Python environment with AnnData, NumPy, SciPy, pandas,
+For the default backend, supply an existing Python environment with AnnData, NumPy, SciPy, pandas,
 h5py and Zarr through `--python`. Tested versions are AnnData 0.14.0,
 SciPy 1.18.1, h5py 3.16.0 and Zarr 3.5.0. The Rust binary embeds the
 adapter. Raw and normalized sparse arrays cross the process boundary
@@ -115,7 +115,7 @@ back to KIRA MEX.
 python scripts/check_scg_interop.py target/debug/kira-atac /path/to/kira-scg
 ```
 
-The consumer must be built with HDF5 support. This check compares every
+Add `--native` to test the Rust writer. The consumer must be built with HDF5 support. This check compares every
 named integer value in a nonsquare matrix, including adjacent values
 around the binary64 precision limit and an empty barcode column.
 

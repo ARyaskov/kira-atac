@@ -60,6 +60,7 @@ format support and reference validation status.
 | `fragments` | Paired SAM, BAM and CRAM through `kira-bam` with optional reference FASTA. External duplicate aggregation and optional verified lexicographic QNAME order |
 | `import-fragments`, `inspect`, `export-fragments`, `query` | Single-library KATAC with single and batch region or barcode access |
 | `index-fragments` | BGZF with BED TBI or CSI via HTSlib |
+| `call-cells` | Unsorted fragment stream, sizes, peaks and independent background labels to empirical FRiP decisions and three-column counts |
 | `qc`, `filter-cells` | Per-cell and library TSV, length histogram, optional aggregate TSS profile, JSON summary and HTML report. Cell filtering uses a minimum input-row count |
 | `matrix`, `select-features` | Peak/custom BED or fixed-width genome tiles. Matrix Market, KIRA MEX or 10x peak output. Tile labels are generated during export. Feature selection exports a named report |
 | `coverage`, `unify-peaks` | Sparse positive bedGraph depth and merged BED regions |
@@ -69,7 +70,7 @@ format support and reference validation status.
 | `tfidf`, `lsi` | KIRA Peaks MEX to real Matrix Market with named axes and fitted TF-IDF parameters, then TSV embeddings, loadings, singular values and diagnostics |
 | `fit-lsi`, `project` | Portable reference weights, loadings and assay context. Query peaks align by identifier and coordinates |
 | `import-matrix`, `export-matrix` | [Cell Ranger ATAC and ARC MEX](TENX.md) with paired gene counts |
-| `interchange` | [Sparse and annotated interchange](INTERCHANGE.md) with NPZ, MTX, H5AD, Zarr and 10x HDF5 |
+| `interchange` | [Sparse and annotated interchange](INTERCHANGE.md) with NPZ, MTX, H5AD, Zarr, 10x HDF5 and export-only shared peak caches |
 | `merge-matrices` | Coordinate-checked raw counts with separate sample-scoped cell IDs and barcode provenance |
 | `motif-enrichment` | Hypergeometric enrichment or [matched permutations with balance diagnostics](MOTIFS.md) |
 | `run` | Single-library import, QC, explicit cell filters and peak matrix, with optional TF-IDF and LSI |
@@ -153,6 +154,20 @@ scanning, chromVAR deviations, joint RNA/ATAC modeling, de novo multiplet
 classification and multi-library fragment merging are
 outside the current command set. Unrecognized commands, flags and output
 formats fail explicitly.
+
+The [alignment comparison](REAL_ATAC_ALIGNMENTS.md) includes paired ATAC
+records transcoded through HTSlib. The integration suite also exercises
+the pinned kira-bam fixmate writer with disjoint, ordered and containment
+policies. Proper-pair flags alone cannot establish valid ATAC geometry.
+The [interval checks](KIRA_INTERVALS_VALIDATION.md) and
+[locked reference preparation](LOCKED_REFERENCE.md) describe the tested
+KIRA boundaries. A shared cache stores peak identifiers in its first
+axis. Consult `assay.json` before consumption.
+
+[Executable Signac](VALIDATION_SIGNAC.md), [ArchR Arrow](VALIDATION_ARCHR_WORKFLOW.md), [paired RNA](MULTIOME_ACTIVITY_VALIDATION.md),
+[edgeR and DESeq2](VALIDATION_NB_REFERENCES.md), [measured motif bias](MOTIF_GC_VALIDATION.md),
+and [matched tissue controls](TISSUE_ATLAS.md) have separate validation
+designs. Consult each comparison for its input scope and limits.
 
 ## Library and output contracts
 

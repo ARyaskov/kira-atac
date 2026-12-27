@@ -20,7 +20,9 @@ cargo test --locked
 The repository pins Rust 1.100.1 with Edition 2024. The alignment dependency
 builds a bundled C compression library and needs a working platform C
 toolchain. Indexed fragment export needs HTSlib `bgzip` and `tabix` on PATH.
-[AnnData and 10x HDF5](docs/INTERCHANGE.md) use an optional Python environment.
+For [H5AD and Zarr](docs/INTERCHANGE.md), build with
+`cargo build --release --locked --features native-anndata` and pass
+`--native`. The default bridge and 10x HDF5 exchange use Python.
 Some independent validation scripts also use R.
 
 ## Fragment-first workflow
@@ -61,7 +63,12 @@ Use `run --cell-barcodes` with a filtered barcode list or supply independent
 background controls for [empirical calling](docs/CELL_CALLING.md). The
 default filter retains observed barcodes by QC thresholds. Use
 `call-peaks --method local` with masks for [local enrichment](docs/PEAKS.md).
-See [peak concordance](docs/PEAK_VALIDATION.md) for the tested PBMC subset.
+For a single-pass FRiP test use `call-cells` with known background
+barcodes. At q <= 0.05 the empirical test selected zero cells in both
+[full-depth PBMC libraries](docs/PUBLIC_ATAC_CHEMISTRY_VALIDATION.md).
+Check control coverage before interpreting an empty call set. The
+[primary chromosome benchmark](docs/PEAK_DONOR_VALIDATION.md) uses
+external labels and `call-peaks --method local --adjusted-fragments`.
 
 Use `lsi --counts --input peak_matrix --components 20 --out lsi` to avoid
 materializing normalized entries. The command fails on nonconvergence

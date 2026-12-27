@@ -16,17 +16,17 @@
     {
       "name": "SAM",
       "direction": "input",
-      "validation": "paired synthetic oracle"
+      "validation": "paired synthetic oracle, HTSlib-transcoded ENCODE ATAC subset"
     },
     {
       "name": "BAM",
       "direction": "input",
-      "validation": "HTSlib control pairs and NA12878 chr20 bulk WGS slice"
+      "validation": "HTSlib control pairs and NA12878 chr20 bulk WGS slice, HTSlib-transcoded ENCODE ATAC subset"
     },
     {
       "name": "CRAM",
       "direction": "input",
-      "validation": "HTSlib control pairs and NA12878 chr20 bulk WGS slice"
+      "validation": "HTSlib control pairs and NA12878 chr20 bulk WGS slice, HTSlib-transcoded ENCODE ATAC subset"
     },
     {
       "name": "fragments TSV",
@@ -106,12 +106,12 @@
     {
       "name": "AnnData H5AD",
       "direction": "both",
-      "validation": "annotated counts written and read in AnnData, public PBMC matrix"
+      "validation": "annotated counts written and read in AnnData, public PBMC matrix, native and Python exchange checks"
     },
     {
       "name": "AnnData Zarr",
       "direction": "both",
-      "validation": "AnnData counts, TF-IDF, QC, feature loadings and embeddings"
+      "validation": "AnnData counts, TF-IDF, QC, feature loadings and embeddings, native and Python exchange checks"
     },
     {
       "name": "SciPy NPZ",
@@ -122,6 +122,11 @@
       "name": "KMP",
       "direction": "both",
       "validation": "frozen IDF, reordered peaks, independent projected Gram matrix"
+    },
+    {
+      "name": "KIRA shared peak cache",
+      "direction": "output",
+      "validation": "kira-shared-sc-cache 0.2.1 reader with ordered peaks, empty cell and checked u32 counts"
     }
   ],
   "reference_profiles": [
@@ -151,6 +156,48 @@
       "version": "3.1.0",
       "operation": "paired FRAG peak concordance",
       "evidence": "one partial chr1 library, 484 barcodes, distinct null models",
+      "differential_executable": true
+    },
+    {
+      "tool": "Signac",
+      "version": "1.17.1",
+      "operation": "TSSEnrichment and GeneActivity",
+      "evidence": "named cells, imputation cohort and gene counts",
+      "differential_executable": true
+    },
+    {
+      "tool": "edgeR",
+      "version": "5.0.1",
+      "operation": "negative binomial likelihood ratio",
+      "evidence": "160 fixed-dispersion peaks and estimated cohorts",
+      "differential_executable": true
+    },
+    {
+      "tool": "DESeq2",
+      "version": "1.54.2",
+      "operation": "negative binomial likelihood ratio",
+      "evidence": "160 fixed-dispersion peaks and estimated cohorts",
+      "differential_executable": true
+    },
+    {
+      "tool": "kira-scg",
+      "version": "0.5.2",
+      "operation": "layers create and export",
+      "evidence": "native and Python H5AD with reordered RNA barcodes",
+      "differential_executable": true
+    },
+    {
+      "tool": "kira-intervals",
+      "version": "0.1.0",
+      "operation": "indexed overlap",
+      "evidence": "128 queries and nine matrices",
+      "differential_executable": true
+    },
+    {
+      "tool": "ArchR",
+      "version": "1.0.3",
+      "operation": "TSS enrichment and gene score comparison",
+      "evidence": "Arrow creation, project metadata and named GeneScoreMatrix",
       "differential_executable": true
     }
   ],
