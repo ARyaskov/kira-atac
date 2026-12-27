@@ -9,11 +9,24 @@ use std::{
     io::BufRead,
 };
 
+mod scoring;
+
+pub use scoring::{Scoring, write_scores};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActivityRegion {
     GeneBody,
     Promoter,
     GeneBodyAndPromoter,
+}
+
+#[derive(Debug)]
+struct Gene {
+    region: Feature,
+    body_start: u64,
+    body_end: u64,
+    tss: u64,
+    strand: &'static str,
 }
 
 /// Read one BED6 row per gene. The BED name is the stable gene identifier.
@@ -25,6 +38,18 @@ pub fn regions(
     mode: ActivityRegion,
     upstream: u64,
 ) -> Result<Vec<Feature>> {
+    Ok(read_definitions(reader, sizes, mode, upstream)?
+        .into_iter()
+        .map(|gene| gene.region)
+        .collect())
+}
+
+fn read_definitions(
+    reader: impl BufRead,
+    sizes: &[(String, u64)],
+    mode: ActivityRegion,
+    upstream: u64,
+) -> Result<Vec<Gene>> {
     if mode == ActivityRegion::Promoter && upstream == 0 {
         return Err(Error::Invalid(
             "promoter-only activity requires nonzero upstream width".into(),
@@ -69,11 +94,12 @@ pub fn regions(
         if start >= end || end > limit {
             return Err(invalid("gene interval is empty or outside contig bounds"));
         }
-        let promoter = match strand {
-            "+" => (start.saturating_sub(upstream), start),
-            "-" => (end, end.saturating_add(upstream).min(limit)),
+        let (strand, tss, promoter) = match strand {
+            "+" => ("+", start, (start.saturating_sub(upstream), start)),
+            "-" => ("-", end - 1, (end, end.saturating_add(upstream).min(limit))),
             _ => return Err(invalid("expected '+' or '-' strand")),
         };
+        let (body_start, body_end) = (start, end);
         let (start, end) = match mode {
             ActivityRegion::GeneBody => (start, end),
             ActivityRegion::Promoter => promoter,
@@ -84,11 +110,17 @@ pub fn regions(
                 "promoter is empty after clipping at the contig boundary",
             ));
         }
-        features.push(Feature {
-            id: id.to_owned(),
-            contig: contig.to_owned(),
-            start,
-            end,
+        features.push(Gene {
+            region: Feature {
+                id: id.to_owned(),
+                contig: contig.to_owned(),
+                start,
+                end,
+            },
+            body_start,
+            body_end,
+            tss,
+            strand,
         });
     }
     Ok(features)

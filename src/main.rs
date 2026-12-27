@@ -225,6 +225,8 @@ enum Command {
     },
     /// Count accessibility in annotated gene bodies and promoters.
     GeneActivity {
+        #[command(flatten)]
+        scoring: gene_activity::Scoring,
         #[arg(long)]
         contig_aliases: Option<PathBuf>,
         #[arg(long)]
@@ -1486,6 +1488,7 @@ fn run(command: Command) -> Result<()> {
             output(&out, |writer| annotation::write_tsv(&annotations, writer))?;
         }
         Command::GeneActivity {
+            scoring,
             contig_aliases,
             input: cache_path,
             genes,
@@ -1504,6 +1507,36 @@ fn run(command: Command) -> Result<()> {
                 GeneRegion::GeneBodyPlusPromoter => ActivityRegion::GeneBodyAndPromoter,
             };
             let context = ReferenceContext::read(contig_aliases.as_deref())?;
+            if scoring.enabled() {
+                if counting != CountingStrategy::Insertion {
+                    return Err(invalid(
+                        "weighted gene activity requires --counting insertion",
+                    ));
+                }
+                return write_directory(&out, |directory| {
+                    let mut writer = BufWriter::new(File::create(directory.join("activity.mtx"))?);
+                    let features = gene_activity::write_scores(
+                        &cache,
+                        context.bed6(&genes)?,
+                        &sizes,
+                        region,
+                        upstream,
+                        &scoring,
+                        &mut writer,
+                    )?;
+                    writer.flush()?;
+                    write_features(&directory.join("gene_regions.bed"), &features)?;
+                    output(&directory.join("activity_metadata.json"), |writer| {
+                        scoring.write_metadata(writer, region, upstream)
+                    })?;
+                    output(&directory.join("barcodes.tsv"), |writer| {
+                        for barcode in cache.barcode_names() {
+                            writeln!(writer, "{barcode}")?;
+                        }
+                        Ok(())
+                    })
+                });
+            }
             let features = gene_activity::regions(context.bed6(&genes)?, &sizes, region, upstream)?;
             check_regions(&cache, &features, "gene activity")?;
             let matrix = matrix::from_cache(
