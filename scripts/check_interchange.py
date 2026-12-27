@@ -27,22 +27,20 @@ def verify_layers(root, convert, run):
     run("import-fragments", "--input", "fragments.tsv", "--output", "data.katac",
         "--coordinates", "tn5-adjusted", "--sample", "s1", "--library", "l1", "--reference", "reference")
     run("matrix", "--input", "data.katac", "--type", "peaks", "--features", "peaks.bed",
-        "--counting", "insertion", "--out", "counts")
+        "--counting", "insertion", "--deduplication", "collapsed", "--out", "counts")
     run("tfidf", "--input", "counts", "--out", "normalized")
     root.joinpath("obs.tsv").write_text(
         "barcode\tsample_id\tfrip\n002-1\ts2\t0\n003-1\ts3\t0.75\n001-1\ts1\t1\n", encoding="utf-8"
     )
-    root.joinpath("embeddings.tsv").write_text(
-        "barcode\tLSI1\n003-1\t3\n001-1\t1\n002-1\t2\n", encoding="utf-8",
-    )
-    root.joinpath("loadings.tsv").write_text(
-        "feature_id\tLSI1\nchr1:0-2\t0.8\nchr1:10-12\t0.6\n", encoding="utf-8",
-    )
+    run("lsi", "--input", "normalized", "--components", "1", "--out", "lsi")
+    def component(path):
+        return np.loadtxt(root / "lsi" / path, delimiter="\t", skiprows=1, usecols=1)
+    embeddings, loadings = component("embeddings.tsv"), component("loadings.tsv")
     expected = np.array([[0, 2], [0, 0], [3, 1]], dtype=np.uint64)
     norm = mmread(root / "normalized/matrix.mtx.gz", spmatrix=False).toarray().T
     for fmt, reader in [("h5ad", ad.read_h5ad), ("zarr", ad.read_zarr)]:
         name = f"result.{fmt}"
-        extra = ("--obs", "obs.tsv", "--lsi", ".", "--tfidf", "normalized")
+        extra = ("--obs", "obs.tsv", "--lsi", "lsi", "--tfidf", "normalized")
         convert("kira-mex", fmt, "counts", name, *extra)
         result = reader(root / name)
         assert result.obs_names.tolist() == ["001-1", "002-1", "003-1"]
@@ -56,8 +54,8 @@ def verify_layers(root, convert, run):
         np.testing.assert_array_equal(result.layers["counts"].toarray(), expected)
         np.testing.assert_array_equal(result.layers["tfidf"].toarray(), norm)
         np.testing.assert_array_equal(result.X.toarray(), norm)
-        np.testing.assert_array_equal(result.obsm["X_lsi"].ravel(), [1, 2, 3])
-        np.testing.assert_array_equal(result.varm["LSI"].ravel(), [.6, .8])
+        np.testing.assert_array_equal(result.obsm["X_lsi"].ravel(), embeddings)
+        np.testing.assert_array_equal(result.varm["LSI"].ravel(), loadings)
         assert json.loads(result.uns["kira_atac_counts"])["provenance"]["counting"] == "insertion"
         reimport = f"{fmt}-reimport"
         convert(fmt, "kira-mex", name, reimport)

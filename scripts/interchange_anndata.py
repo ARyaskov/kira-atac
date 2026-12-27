@@ -2,6 +2,8 @@
 
 import argparse
 import csv
+import hashlib
+import io
 import json
 from pathlib import Path
 import sys
@@ -70,8 +72,15 @@ def validate_axes(columns, features, shape):
             raise ValueError(f"invalid half-open peak coordinates for {key}")
 
 
-def keyed_table(path, key, labels, *, allow_extra=False):
-    with path.open(encoding="utf-8", newline="") as stream:
+def keyed_table(path, key, labels, *, allow_extra=False, digest=None):
+    if digest is None:
+        stream = path.open(encoding="utf-8", newline="")
+    else:
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f"LSI table differs from the recorded digest in {path}")
+        stream = io.StringIO(data.decode("utf-8"), newline="")
+    with stream:
         reader = csv.reader(stream, delimiter="\t", quoting=csv.QUOTE_NONE)
         header = next(reader, [])
         if not header or header[0] != key or len(set(header)) != len(header) or "" in header:
@@ -87,8 +96,8 @@ def keyed_table(path, key, labels, *, allow_extra=False):
     return header[1:], [rows[label] for label in labels]
 
 
-def lsi_table(path, key, labels):
-    header, rows = keyed_table(path, key, labels)
+def lsi_table(path, key, labels, digest):
+    header, rows = keyed_table(path, key, labels, digest=digest)
     if not header or header != [f"LSI{i}" for i in range(1, len(header) + 1)]:
         raise ValueError(f"unexpected LSI component names in {path}")
     values = np.asarray(rows, dtype=np.float64).reshape(len(labels), len(header))
@@ -129,12 +138,19 @@ def write_ann(args, matrix, columns, features, manifest):
     if tfidf_path.exists():
         result.layers["tfidf"] = x
     if args.lsi:
-        coordinates = lsi_table(args.lsi / "embeddings.tsv", "barcode", columns)
-        loadings = lsi_table(args.lsi / "loadings.tsv", "feature_id", keys)
+        lineage = (args.transport / "lsi_metadata.json").read_text(encoding="utf-8")
+        hashes = json.loads(lineage)
+        coordinates = lsi_table(
+            args.lsi / "embeddings.tsv", "barcode", columns, hashes["embeddings_sha256"]
+        )
+        loadings = lsi_table(
+            args.lsi / "loadings.tsv", "feature_id", keys, hashes["loadings_sha256"]
+        )
         if coordinates.shape[1] != loadings.shape[1]:
             raise ValueError("LSI tables have different numbers of components")
         result.obsm["X_lsi"] = coordinates
         result.varm["LSI"] = loadings
+        result.uns["kira_atac_lsi"] = lineage
     for filename, key in [(MANIFEST, "kira_atac_counts"), ("tfidf_metadata.json", "kira_atac_tfidf"),
                           ("tfidf_parameters.tsv", "kira_atac_tfidf_parameters")]:
         path = args.transport / filename

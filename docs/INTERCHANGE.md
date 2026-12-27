@@ -50,6 +50,13 @@ kira-atac interchange --from h5ad --to kira-mex --input dataset.h5ad --out count
 | `uns/kira_atac_counts` | Raw-count manifest JSON string when supplied |
 | `uns/kira_atac_tfidf` and `uns/kira_atac_tfidf_parameters` | Optional normalization manifest and fitted parameters |
 
+When attaching TF-IDF, the exporter checks the digest of the exact ordered
+counts used in the transformation. KIRA LSI exports include
+`lsi_metadata.json`, which binds their embedding and loading tables to the
+count matrix and, where applicable, the normalized input. Regenerate old
+TF-IDF and LSI outputs to produce these records before attaching them.
+The AnnData file records the LSI manifest in `uns/kira_atac_lsi`.
+
 QC columns from TSV are stored as strings. BED coordinates are zero-based
 and half-open. Observations and variables preserve input order. KIRA
 axis hashes guard metadata on count import. AnnData import extracts the

@@ -19,7 +19,7 @@ use crate::{
     Error, Result,
     fragment::buffered_input,
     matrix::{AccessibilityMatrix, CountingStrategy, Feature, numeric_error, read_bed},
-    normalization::{read_mex_limited, read_normalized_mex_limited},
+    normalization::{counts_digest, read_mex_limited, read_normalized_mex_limited, verify_lsi},
     provenance,
 };
 
@@ -374,7 +374,38 @@ fn annotated_export(options: &Interchange, matrix: &AccessibilityMatrix) -> Resu
             "10x HDF5 export requires unweighted insertion counts",
         ));
     }
+    let digest = (options.tfidf.is_some() || options.lsi.is_some()).then(|| counts_digest(matrix));
+    let normalized = if let Some(path) = &options.tfidf {
+        let normalized = read_normalized_mex_limited(path, limits(options))?;
+        if matrix.barcodes() != normalized.barcodes() || matrix.features() != normalized.features()
+        {
+            return Err(invalid("TF-IDF and raw MEX have different ordered axes"));
+        }
+        normalized.verify_counts(matrix, digest.as_deref().expect("requested digest"))?;
+        let metadata = provenance::read(path, matrix.features(), matrix.barcodes(), "normalized")?;
+        if matrix.provenance() != metadata.as_ref() {
+            return Err(invalid(
+                "TF-IDF and raw MEX have different count provenance",
+            ));
+        }
+        Some(normalized)
+    } else {
+        None
+    };
     let tmp = tempfile::tempdir_in(parent(&options.out))?;
+    if let Some(dir) = &options.lsi {
+        fs::copy(
+            dir.join("lsi_metadata.json"),
+            tmp.path().join("lsi_metadata.json"),
+        )?;
+        verify_lsi(
+            dir,
+            &tmp.path().join("lsi_metadata.json"),
+            matrix,
+            digest.as_deref().expect("requested digest"),
+            normalized.as_ref(),
+        )?;
+    }
     let mut writer = BufWriter::new(File::create(tmp.path().join("axes.json"))?);
     serde_json::to_writer(&mut writer, &Axes::capture(matrix)).map_err(numeric_error)?;
     writer.flush()?;
@@ -385,18 +416,7 @@ fn annotated_export(options: &Interchange, matrix: &AccessibilityMatrix) -> Resu
     )
     .map_err(numeric_error)?;
     copy_optional(options.input.join(MANIFEST), tmp.path().join(MANIFEST))?;
-    if let Some(path) = &options.tfidf {
-        let normalized = read_normalized_mex_limited(path, limits(options))?;
-        if matrix.barcodes() != normalized.barcodes() || matrix.features() != normalized.features()
-        {
-            return Err(invalid("TF-IDF and raw MEX have different ordered axes"));
-        }
-        let metadata = provenance::read(path, matrix.features(), matrix.barcodes(), "normalized")?;
-        if matrix.provenance() != metadata.as_ref() {
-            return Err(invalid(
-                "TF-IDF and raw MEX have different count provenance",
-            ));
-        }
+    if let (Some(path), Some(normalized)) = (&options.tfidf, normalized) {
         npz::write_npz(
             File::create(tmp.path().join("tfidf.npz"))?,
             normalized.view(),

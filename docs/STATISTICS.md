@@ -16,7 +16,11 @@ on rows with positive total.
 | `kira` | `TF * scale * (1 + log((N + 1) / (prevalence + 1)))` |
 
 Prevalence counts nonzero cells. The fitted parameter table retains feature
-IDs, coordinates, the profile and scale. Projection matches complete feature
+IDs, coordinates, the profile and scale. A versioned lineage record binds the
+fitted weights to the assay context and the digest of their training counts.
+Reusing legacy weights through `tfidf --idf` requires refitting the reference
+because the unversioned table does not identify the assay. Reading older
+normalized matrices for direct LSI remains supported. Projection matches complete feature
 identities and rejects an observed Signac feature with undefined fitted IDF.
 Normalized output uses real-valued Matrix Market in a separate directory.
 [Signac 1.17.1 source](https://github.com/stuart-lab/signac/blob/1.17.1/R/preprocessing.R)

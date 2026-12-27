@@ -4,18 +4,23 @@ use kira_matrix::{TfidfModel, TfidfProfile};
 use std::collections::HashMap;
 use std::fmt;
 use std::fs::File;
-use std::io::{BufRead, BufWriter, Write};
+use std::io::{BufRead, BufWriter, Read, Write};
 use std::path::Path;
 use std::str::FromStr;
 
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
 use crate::fragment::buffered_input;
 use crate::matrix::{
-    AccessibilityMatrix, Csc, Feature, numeric_error, read_bed_ids, validate_labels,
-    write_mex_bundle,
+    AccessibilityMatrix, CountingStrategy, Csc, Feature, numeric_error, read_bed_ids,
+    validate_labels, write_mex_bundle,
 };
+use crate::provenance::Deduplication;
 use crate::{Error, Result};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TfidfMethod {
     Native,
     Signac1,
@@ -51,7 +56,7 @@ impl fmt::Display for TfidfMethod {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TfidfOptions {
     pub method: TfidfMethod,
     pub scale: f64,
@@ -66,11 +71,120 @@ impl Default for TfidfOptions {
     }
 }
 
+/// Assay properties that must agree when applying trained weights.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NormalizationContext {
+    counting: CountingStrategy,
+    coordinate_state: String,
+    weight_by_support: bool,
+    deduplication: Deduplication,
+    reference: Option<String>,
+    sizes_sha256: Option<String>,
+    sequence_sha256: Option<String>,
+    pseudobulk: bool,
+}
+
+impl NormalizationContext {
+    pub(crate) fn from_counts(matrix: &AccessibilityMatrix) -> Option<Self> {
+        matrix.provenance().map(|p| Self {
+            counting: p.counting,
+            coordinate_state: p.coordinate_state.clone(),
+            weight_by_support: p.weight_by_support,
+            deduplication: p.deduplication,
+            reference: p.reference.clone(),
+            sizes_sha256: p.sizes_sha256.clone(),
+            sequence_sha256: p.sequence_sha256.clone(),
+            pseudobulk: p.pseudobulk,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TfidfLineage {
+    context: Option<NormalizationContext>,
+    fitted_counts_sha256: String,
+    transformed_counts_sha256: String,
+    normalized_sha256: Option<String>,
+}
+
+fn matrix_digest<T: kira_matrix::Value>(
+    kind: &[u8],
+    features: &[Feature],
+    barcodes: &[String],
+    matrix: kira_matrix::SparseView<'_, T>,
+    little_endian: impl Fn(T) -> [u8; 8],
+) -> String {
+    let mut digest = Sha256::new();
+    digest.update(kind);
+    digest.update(matrix.shape().rows.to_le_bytes());
+    digest.update(matrix.shape().cols.to_le_bytes());
+    digest.update((matrix.data().len() as u64).to_le_bytes());
+    for f in features {
+        digest.update((f.id.len() as u64).to_le_bytes());
+        digest.update(f.id.as_bytes());
+        digest.update((f.contig.len() as u64).to_le_bytes());
+        digest.update(f.contig.as_bytes());
+        digest.update(f.start.to_le_bytes());
+        digest.update(f.end.to_le_bytes());
+    }
+    for b in barcodes {
+        digest.update((b.len() as u64).to_le_bytes());
+        digest.update(b.as_bytes());
+    }
+    for &offset in matrix.indptr() {
+        digest.update(offset.to_le_bytes());
+    }
+    for &row in matrix.indices() {
+        digest.update(row.to_le_bytes());
+    }
+    for &value in matrix.data() {
+        digest.update(little_endian(value));
+    }
+    crate::reference::finish(digest)
+}
+
+pub(crate) fn counts_digest(matrix: &AccessibilityMatrix) -> String {
+    matrix_digest(
+        b"kira-atac/counts/1",
+        matrix.features(),
+        matrix.barcodes(),
+        matrix.view(),
+        u64::to_le_bytes,
+    )
+}
+
+fn normalized_digest(matrix: &NormalizedMatrix) -> String {
+    matrix_digest(
+        b"kira-atac/normalized/1",
+        matrix.features(),
+        matrix.barcodes(),
+        matrix.view(),
+        f64::to_le_bytes,
+    )
+}
+
+pub(crate) fn file_digest(path: &Path) -> Result<String> {
+    let mut reader = File::open(path)?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0u8; 16 * 1024];
+    loop {
+        let n = reader.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        digest.update(&buffer[..n]);
+    }
+    Ok(crate::reference::finish(digest))
+}
+
 #[derive(Clone, Debug)]
 pub struct TfidfParameters {
     pub options: TfidfOptions,
     features: Vec<Feature>,
     idf: Vec<Option<f64>>,
+    lineage: Option<TfidfLineage>,
 }
 
 impl TfidfParameters {
@@ -89,6 +203,11 @@ impl TfidfParameters {
             "#tfidf\t{}\t{}",
             self.options.method, self.options.scale
         )?;
+        if let Some(lineage) = &self.lineage {
+            write!(writer, "#lineage-v1\t")?;
+            serde_json::to_writer(&mut writer, lineage).map_err(numeric_error)?;
+            writeln!(writer)?;
+        }
         writeln!(writer, "id\tcontig\tstart\tend\tidf")?;
         for (feature, idf) in self.features.iter().zip(&self.idf) {
             let value = idf.map_or_else(|| "NA".to_owned(), |value| value.to_string());
@@ -117,7 +236,15 @@ impl TfidfParameters {
             scale: scale.parse().map_err(|_| invalid())?,
         };
         check_tfidf_options(&options)?;
-        if lines.next().transpose()?.as_deref() != Some("id\tcontig\tstart\tend\tidf") {
+        let mut header = lines.next().transpose()?.ok_or_else(invalid)?;
+        let lineage = if let Some(json) = header.strip_prefix("#lineage-v1\t") {
+            let lineage = serde_json::from_str(json).map_err(numeric_error)?;
+            header = lines.next().transpose()?.ok_or_else(invalid)?;
+            Some(lineage)
+        } else {
+            None
+        };
+        if header != "id\tcontig\tstart\tend\tidf" {
             return Err(invalid());
         }
         let mut features = Vec::new();
@@ -157,6 +284,7 @@ impl TfidfParameters {
             options,
             features,
             idf,
+            lineage,
         })
     }
 }
@@ -291,6 +419,12 @@ pub fn tfidf(matrix: &AccessibilityMatrix, options: &TfidfOptions) -> Result<Nor
         options: *options,
         features: matrix.features().to_vec(),
         idf,
+        lineage: Some(TfidfLineage {
+            context: NormalizationContext::from_counts(matrix),
+            fitted_counts_sha256: String::new(),
+            transformed_counts_sha256: String::new(),
+            normalized_sha256: None,
+        }),
     };
     apply_tfidf(matrix, parameters)
 }
@@ -301,6 +435,16 @@ pub fn tfidf_with_parameters(
     matrix: &AccessibilityMatrix,
     parameters: &TfidfParameters,
 ) -> Result<NormalizedMatrix> {
+    let Some(lineage) = &parameters.lineage else {
+        return Err(Error::Invalid(
+            "TF-IDF parameters lack assay context. Refit weights from reference counts.".into(),
+        ));
+    };
+    if lineage.context != NormalizationContext::from_counts(matrix) {
+        return Err(Error::Invalid(
+            "TF-IDF parameters and counts have incompatible assay provenance".into(),
+        ));
+    }
     let by_id: HashMap<_, _> = parameters
         .features
         .iter()
@@ -331,13 +475,14 @@ pub fn tfidf_with_parameters(
             options: parameters.options,
             features: matrix.features().to_vec(),
             idf: aligned,
+            lineage: Some(lineage.clone()),
         },
     )
 }
 
 fn apply_tfidf(
     matrix: &AccessibilityMatrix,
-    parameters: TfidfParameters,
+    mut parameters: TfidfParameters,
 ) -> Result<NormalizedMatrix> {
     for &row in matrix.view().indices() {
         if parameters.idf[row as usize].is_none() {
@@ -361,16 +506,30 @@ fn apply_tfidf(
         .into_iter()
         .map(|i| u32::try_from(i).map_err(numeric_error))
         .collect::<Result<_>>()?;
+    let normalized = Csc::new(
+        matrix.features().len(),
+        matrix.barcodes().len(),
+        offsets,
+        rows,
+        values,
+    )?;
+    if let Some(lineage) = &mut parameters.lineage {
+        lineage.transformed_counts_sha256 = counts_digest(matrix);
+        if lineage.fitted_counts_sha256.is_empty() {
+            lineage.fitted_counts_sha256 = lineage.transformed_counts_sha256.clone();
+        }
+        lineage.normalized_sha256 = Some(matrix_digest(
+            b"kira-atac/normalized/1",
+            matrix.features(),
+            matrix.barcodes(),
+            normalized.view(),
+            f64::to_le_bytes,
+        ));
+    }
     Ok(NormalizedMatrix {
         features: matrix.features().to_vec(),
         barcodes: matrix.barcodes().to_vec(),
-        data: Csc::new(
-            matrix.features().len(),
-            matrix.barcodes().len(),
-            offsets,
-            rows,
-            values,
-        )?,
+        data: normalized,
         parameters: Some(parameters),
         provenance: matrix.provenance().cloned(),
     })
@@ -447,10 +606,7 @@ pub fn read_mex(dir: &Path) -> Result<AccessibilityMatrix> {
     read_mex_limited(dir, Default::default())
 }
 
-pub(crate) fn read_mex_limited(
-    dir: &Path,
-    limits: kira_scio::ReadLimits,
-) -> Result<AccessibilityMatrix> {
+pub fn read_mex_limited(dir: &Path, limits: kira_scio::ReadLimits) -> Result<AccessibilityMatrix> {
     let data = read_mex_values::<u64>(dir, "integer", limits)?;
     let mut matrix = AccessibilityMatrix::from_compact(
         data.features,
@@ -469,7 +625,7 @@ pub fn read_normalized_mex(dir: &Path) -> Result<NormalizedMatrix> {
     read_normalized_mex_limited(dir, Default::default())
 }
 
-pub(crate) fn read_normalized_mex_limited(
+pub fn read_normalized_mex_limited(
     dir: &Path,
     limits: kira_scio::ReadLimits,
 ) -> Result<NormalizedMatrix> {
@@ -488,7 +644,7 @@ pub(crate) fn read_normalized_mex_limited(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
     };
-    Ok(NormalizedMatrix {
+    let matrix = NormalizedMatrix {
         provenance: crate::provenance::read(dir, &data.features, &data.barcodes, "normalized")?,
         data: Csc::new(
             data.features.len(),
@@ -500,7 +656,15 @@ pub(crate) fn read_normalized_mex_limited(
         features: data.features,
         barcodes: data.barcodes,
         parameters,
-    })
+    };
+    if let Some(lineage) = matrix.parameters.as_ref().and_then(|p| p.lineage.as_ref())
+        && lineage.normalized_sha256.as_deref() != Some(normalized_digest(&matrix).as_str())
+    {
+        return Err(Error::Invalid(
+            "TF-IDF values disagree with their recorded provenance".into(),
+        ));
+    }
+    Ok(matrix)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -544,9 +708,100 @@ pub struct LsiResult {
     feature_ids: Vec<String>,
     embeddings: Vec<Vec<f64>>,
     loadings: Vec<Vec<f64>>,
+    source: LsiSource,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LsiSource {
+    counts_sha256: Option<String>,
+    normalized_sha256: Option<String>,
+    fitted_tfidf: Option<TfidfOptions>,
+    context: Option<NormalizationContext>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LsiManifest {
+    version: u32,
+    source: LsiSource,
+    embeddings_sha256: String,
+    loadings_sha256: String,
+}
+
+impl NormalizedMatrix {
+    pub(crate) fn verify_counts(&self, counts: &AccessibilityMatrix, digest: &str) -> Result<()> {
+        let linked = self.parameters.as_ref().and_then(|p| p.lineage.as_ref());
+        if !linked.is_some_and(|l| {
+            l.transformed_counts_sha256 == digest
+                && l.context == NormalizationContext::from_counts(counts)
+        }) {
+            return Err(Error::Invalid(
+                "TF-IDF layer lacks provenance for these exact raw counts".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn verify_lsi(
+    dir: &Path,
+    manifest: &Path,
+    counts: &AccessibilityMatrix,
+    digest: &str,
+    normalized: Option<&NormalizedMatrix>,
+) -> Result<()> {
+    let m: LsiManifest = serde_json::from_reader(File::open(manifest)?).map_err(numeric_error)?;
+    if m.version != 1
+        || m.source.counts_sha256.as_deref() != Some(digest)
+        || m.source.context != NormalizationContext::from_counts(counts)
+        || m.embeddings_sha256 != file_digest(&dir.join("embeddings.tsv"))?
+        || m.loadings_sha256 != file_digest(&dir.join("loadings.tsv"))?
+    {
+        return Err(Error::Invalid(
+            "LSI files disagree with their recorded input or output provenance".into(),
+        ));
+    }
+    if let Some(matrix) = normalized {
+        let matches = if let Some(ref expected) = m.source.normalized_sha256 {
+            expected == &normalized_digest(matrix)
+        } else {
+            matrix.parameters.as_ref().is_some_and(|p| {
+                Some(p.options) == m.source.fitted_tfidf
+                    && p.lineage
+                        .as_ref()
+                        .is_some_and(|l| l.fitted_counts_sha256 == digest)
+            })
+        };
+        if !matches {
+            return Err(Error::Invalid(
+                "LSI and the exported TF-IDF layer use different normalization".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl LsiResult {
+    /// Bind the completed embedding and loading tables to their matrix input.
+    pub fn write_manifest(&self, dir: &Path) -> Result<()> {
+        let manifest = LsiManifest {
+            version: 1,
+            source: LsiSource {
+                counts_sha256: self.source.counts_sha256.clone(),
+                normalized_sha256: self.source.normalized_sha256.clone(),
+                fitted_tfidf: self.source.fitted_tfidf,
+                context: self.source.context.clone(),
+            },
+            embeddings_sha256: file_digest(&dir.join("embeddings.tsv"))?,
+            loadings_sha256: file_digest(&dir.join("loadings.tsv"))?,
+        };
+        let mut writer = BufWriter::new(File::create(dir.join("lsi_metadata.json"))?);
+        serde_json::to_writer_pretty(&mut writer, &manifest).map_err(numeric_error)?;
+        writeln!(writer)?;
+        writer.flush()?;
+        Ok(())
+    }
     /// Component-major cell embeddings (right singular vectors times singular values).
     pub fn embeddings(&self) -> &[Vec<f64>] {
         &self.embeddings
@@ -662,6 +917,7 @@ fn factors(
     barcodes: &[String],
     options: &LsiOptions,
     counts: Option<&AccessibilityMatrix>,
+    source: LsiSource,
 ) -> Result<LsiResult> {
     let k = options.components;
     let floor = svd.singular_values[0] * f64::EPSILON * features.len().max(barcodes.len()) as f64;
@@ -725,6 +981,7 @@ fn factors(
         feature_ids: features.iter().map(|f| f.id.clone()).collect(),
         embeddings,
         loadings,
+        source,
         depth_correlations,
     })
 }
@@ -733,7 +990,21 @@ fn factors(
 pub fn lsi(matrix: &NormalizedMatrix, options: &LsiOptions) -> Result<LsiResult> {
     let svd = kira_matrix::truncated_svd(&matrix.view().transpose(), solver(options)?)
         .map_err(numeric_error)?;
-    factors(svd, matrix.features(), matrix.barcodes(), options, None)
+    let lineage = matrix.parameters.as_ref().and_then(|p| p.lineage.as_ref());
+    let source = LsiSource {
+        counts_sha256: lineage.map(|l| l.transformed_counts_sha256.clone()),
+        normalized_sha256: Some(normalized_digest(matrix)),
+        fitted_tfidf: None,
+        context: lineage.and_then(|l| l.context.clone()),
+    };
+    factors(
+        svd,
+        matrix.features(),
+        matrix.barcodes(),
+        options,
+        None,
+        source,
+    )
 }
 
 /// Fit TF-IDF and apply it lazily during the factorization.
@@ -755,6 +1026,12 @@ pub fn lsi_counts(
         matrix.barcodes(),
         options,
         Some(matrix),
+        LsiSource {
+            counts_sha256: Some(counts_digest(matrix)),
+            normalized_sha256: None,
+            fitted_tfidf: Some(*normalization),
+            context: NormalizationContext::from_counts(matrix),
+        },
     )
 }
 

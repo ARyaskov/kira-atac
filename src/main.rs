@@ -911,7 +911,8 @@ fn write_lsi(directory: &Path, result: &normalization::LsiResult) -> Result<()> 
     }
     output(&directory.join("diagnostics.tsv"), |writer| {
         result.write_diagnostics(writer)
-    })
+    })?;
+    result.write_manifest(directory)
 }
 
 fn run_workflow(options: RunFiles) -> Result<()> {
