@@ -72,6 +72,17 @@ fn unknown_state() -> String {
     "unknown".into()
 }
 
+impl Deduplication {
+    pub fn resolve(self, declared: Self) -> Result<Self> {
+        match (self, declared) {
+            (Self::Unknown, other) | (other, Self::Unknown) => Ok(other),
+            (a, b) if a == b => Ok(a),
+            _ => Err(Error::Invalid(
+                "deduplication declaration conflicts with cache".into(),
+            )),
+        }
+    }
+}
 impl Provenance {
     pub(crate) fn attach_runs(&mut self, runs: Vec<usize>) -> Result<()> {
         if !self.sources.is_empty() && runs.len() != self.sources.len() {

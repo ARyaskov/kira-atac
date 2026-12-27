@@ -51,6 +51,8 @@ enum Command {
     },
     /// Import a single sample and library into an indexed KATAC cache.
     ImportFragments {
+        #[arg(long, value_enum, default_value = "unknown")]
+        deduplication: Deduplication,
         #[command(flatten)]
         stream: StreamOptions,
         #[command(flatten)]
@@ -628,6 +630,7 @@ impl StreamOptions {
         meta: &CacheMetadata,
         sizes: Option<&[(String, u64)]>,
         identity: Option<&Identity>,
+        deduplication: Deduplication,
     ) -> Result<()> {
         let lengths = sizes.map(|s| {
             s.iter()
@@ -646,7 +649,15 @@ impl StreamOptions {
             }
             Ok(f)
         });
-        Cache::write_stream(path, meta, stream, identity, self.sort_memory, self.sorted)
+        Cache::write_declared(
+            path,
+            meta,
+            stream,
+            identity,
+            self.sort_memory,
+            self.sorted,
+            deduplication,
+        )
     }
 }
 
@@ -953,6 +964,7 @@ fn run_workflow(options: RunFiles) -> Result<()> {
                 &metadata,
                 Some(&sizes),
                 Some(&identity),
+                options.deduplication,
             )?;
         }
         let cache = Cache::open(&cache_path)?;
@@ -968,6 +980,7 @@ fn run_workflow(options: RunFiles) -> Result<()> {
             })
             .transpose()?;
         let mut qc_options = QcOptions::new(options.coordinates);
+        qc_options.deduplication = cache.deduplication();
         qc_options.profile = options.qc_profile;
         if !options.cell_filters.mitochondrial_contigs.is_empty() {
             for name in &options.cell_filters.mitochondrial_contigs {
@@ -1065,6 +1078,7 @@ fn run(command: Command) -> Result<()> {
             println!("valid fragment rows\t{count}");
         }
         Command::ImportFragments {
+            deduplication,
             stream,
             files,
             sample,
@@ -1092,6 +1106,7 @@ fn run(command: Command) -> Result<()> {
                 },
                 sizes.as_deref(),
                 identity.as_ref(),
+                deduplication,
             )?;
         }
         Command::IndexFragments { files, index } => {
@@ -1118,6 +1133,7 @@ fn run(command: Command) -> Result<()> {
                 metadata.coordinate_state,
                 cache.len()
             );
+            println!("deduplication\t{:?}", cache.deduplication());
             if let Some(id) = cache.identity() {
                 println!("sizes_sha256\t{}", id.sizes());
                 if let Some(hash) = id.sequence() {
@@ -1321,6 +1337,17 @@ fn run(command: Command) -> Result<()> {
             let cache = Cache::open(path)?;
             let sizes = matrix::read_genome_sizes(input(&sizes)?)?;
             checked_sizes(&cache, &sizes)?;
+            match cache.deduplication() {
+                Deduplication::Uncollapsed => {
+                    return Err(invalid(
+                        "collapse coordinate duplicates before peak calling",
+                    ));
+                }
+                Deduplication::Unknown => eprintln!(
+                    "warning: peak tests assume independent fragment rows, deduplication unknown"
+                ),
+                _ => {}
+            }
             output(&out, |writer| {
                 peaks::analyze(
                     &cache,
@@ -1470,6 +1497,7 @@ fn run(command: Command) -> Result<()> {
                 check_regions(&cache, features, "blacklist")?;
             }
             let mut options = QcOptions::new(cache.metadata().coordinate_state);
+            options.deduplication = cache.deduplication();
             options.profile = qc_profile;
             if !mitochondrial_contigs.is_empty() {
                 options.mitochondrial_contigs = mitochondrial_contigs;

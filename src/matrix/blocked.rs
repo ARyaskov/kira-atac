@@ -230,7 +230,7 @@ pub fn tiles_from_cache<'a>(
     }
     let mut provenance = crate::provenance::Provenance::new(options);
     provenance.source(cache, Some(sizes))?;
-    provenance.deduplication = deduplication;
+    provenance.deduplication = cache.resolved_deduplication(deduplication)?;
     let (counts, barcodes) = collect(cache, nrows, None, blocks, |column, f| {
         let &(offset, n) = offsets
             .get(f.contig)

@@ -84,3 +84,75 @@ fn aliases_do_not_create_replicates() {
     args.push("--multiplexed");
     run(d, &args, true);
 }
+
+#[test]
+fn unknown_support_does_not_imply_unique_fragments() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    fixture(d);
+    run(d, &["qc", "--input", "k", "--out", "qc"], true);
+    assert!(
+        fs::read_to_string(d.join("qc/cells.tsv"))
+            .unwrap()
+            .contains("x\t1\t1\tNA\t")
+    );
+    let args = [
+        "import-fragments",
+        "--input",
+        "f",
+        "--out",
+        "strict",
+        "--sample",
+        "s",
+        "--library",
+        "l",
+        "--reference",
+        "r",
+        "--deduplication",
+        "collapsed",
+    ];
+    fs::write(d.join("f"), "c\t1\t2\tx\t1\nc\t1\t2\tx\t1\n").unwrap();
+    run(d, &args, false);
+    run(
+        d,
+        &[
+            "import-fragments",
+            "--input",
+            "f",
+            "--out",
+            "unknown",
+            "--sample",
+            "s",
+            "--library",
+            "l",
+            "--reference",
+            "r",
+        ],
+        true,
+    );
+    run(
+        d,
+        &[
+            "matrix",
+            "--input",
+            "unknown",
+            "--type",
+            "peaks",
+            "--features",
+            "p",
+            "--out",
+            "forged",
+            "--deduplication",
+            "collapsed",
+        ],
+        false,
+    );
+    fs::write(d.join("f"), "c\t1\t2\tx\t2\n").unwrap();
+    run(d, &args, true);
+    run(d, &["qc", "--input", "strict", "--out", "q2"], true);
+    assert!(
+        fs::read_to_string(d.join("q2/cells.tsv"))
+            .unwrap()
+            .contains("x\t1\t2\t0.5\t")
+    );
+}

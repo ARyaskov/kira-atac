@@ -85,7 +85,9 @@ impl std::ops::Deref for CacheData {
     }
 }
 
+use crate::provenance::Deduplication;
 pub struct Cache {
+    deduplication: Deduplication,
     data: CacheData,
     metadata: CacheMetadata,
     reference_identity: Option<crate::reference::Identity>,
@@ -178,6 +180,45 @@ impl Cache {
         memory_bytes: usize,
         sorted: bool,
     ) -> Result<()> {
+        Self::write_declared(
+            path,
+            metadata,
+            fragments,
+            identity,
+            memory_bytes,
+            sorted,
+            Deduplication::Unknown,
+        )
+    }
+
+    pub fn deduplication(&self) -> Deduplication {
+        self.deduplication
+    }
+
+    /// Verify a new collapsed declaration against the sorted row keys.
+    pub fn resolved_deduplication(&self, requested: Deduplication) -> Result<Deduplication> {
+        let resolved = self.deduplication.resolve(requested)?;
+        if resolved == Deduplication::Collapsed && self.deduplication == Deduplication::Unknown {
+            let mut last = None;
+            for f in self.fragments() {
+                let key = (f.contig, f.start, f.end, f.barcode, f.strand);
+                if last.replace(key) == Some(key) {
+                    return Err(invalid("repeated fragment in declared collapsed library"));
+                }
+            }
+        }
+        Ok(resolved)
+    }
+
+    pub fn write_declared(
+        path: impl AsRef<Path>,
+        metadata: &CacheMetadata,
+        fragments: impl IntoIterator<Item = Result<Fragment>>,
+        identity: Option<&crate::reference::Identity>,
+        memory_bytes: usize,
+        sorted: bool,
+        deduplication: Deduplication,
+    ) -> Result<()> {
         stream::write(
             path.as_ref(),
             metadata,
@@ -185,6 +226,7 @@ impl Cache {
             identity,
             memory_bytes,
             sorted,
+            deduplication,
         )
     }
 
@@ -371,7 +413,14 @@ impl Cache {
             return Err(invalid("inconsistent row or posting section sizes"));
         }
 
+        let deduplication = match data[15] {
+            0 => Deduplication::Unknown,
+            1 => Deduplication::Collapsed,
+            2 => Deduplication::Uncollapsed,
+            _ => return Err(invalid("unsupported deduplication state")),
+        };
         let mut cache = Self {
+            deduplication,
             data,
             metadata,
             reference_identity,
@@ -663,7 +712,7 @@ fn decode_header(data: &[u8]) -> Result<(CoordinateState, [Range<usize>; SECTION
     if data[8..10] != VERSION.to_le_bytes() && data[8..10] != 2_u16.to_le_bytes() {
         return Err(invalid("unsupported KATAC format version"));
     }
-    if data[10..12] != [8, 4] || data[13..16] != [1, 0, 0] {
+    if data[10..12] != [8, 4] || data[13..15] != [1, 0] {
         return Err(invalid("unsupported KATAC width, byte order or encoding"));
     }
     let state = match data[12] {

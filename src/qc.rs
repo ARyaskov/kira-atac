@@ -44,6 +44,7 @@ impl Profile {
 
 #[derive(Clone, Debug)]
 pub struct QcOptions {
+    pub deduplication: crate::provenance::Deduplication,
     pub profile: Profile,
     pub coordinates: CoordinateState,
     pub mitochondrial_contigs: Vec<String>,
@@ -57,6 +58,7 @@ impl QcOptions {
     pub fn new(coordinates: CoordinateState) -> Self {
         Self {
             coordinates,
+            deduplication: Default::default(),
             profile: Profile::Native,
             mitochondrial_contigs: Vec::new(),
             nucleosome_free_max: 147,
@@ -244,6 +246,7 @@ impl TssIndex {
 
 #[derive(Debug)]
 pub struct CellQc {
+    pub deduplication: crate::provenance::Deduplication,
     pub barcode: String,
     /// Number of fragment records supplied for this barcode.
     pub fragments: u64,
@@ -269,6 +272,12 @@ fn ratio(numerator: u64, denominator: u64) -> Option<f64> {
 
 impl CellQc {
     pub fn duplicate_fraction(&self) -> Option<f64> {
+        if self.deduplication != crate::provenance::Deduplication::Collapsed {
+            return None;
+        }
+        self.excess_support_fraction()
+    }
+    pub fn excess_support_fraction(&self) -> Option<f64> {
         ratio(
             self.supporting_pairs - self.fragments,
             self.supporting_pairs,
@@ -328,6 +337,7 @@ impl CellAccumulator {
     ) -> Self {
         Self {
             row: CellQc {
+                deduplication: Default::default(),
                 barcode: barcode.to_owned(),
                 fragments: 0,
                 supporting_pairs: 0,
@@ -425,6 +435,7 @@ pub fn compute_from<'a>(
             )
         });
         let row = &mut cell.row;
+        row.deduplication = options.deduplication;
         checked_add(&mut row.fragments, 1)?;
         checked_add(&mut row.supporting_pairs, fragment.support)?;
 
@@ -633,7 +644,8 @@ mod tests {
         assert_eq!(a.insertion_frip(), Some(0.25));
         assert_eq!(a.accessible_peaks, Some(2));
         assert_eq!(a.blacklist_fraction(), Some(0.5));
-        assert_eq!(a.duplicate_fraction(), Some(0.5));
+        assert_eq!(a.excess_support_fraction(), Some(0.5));
+        assert_eq!(a.duplicate_fraction(), None);
         assert_eq!(a.nucleosome_signal(), Some(0.0));
         assert_eq!(b.mitochondrial_fraction(), Some(1.0));
         assert_eq!(b.mononucleosome_fragments, 1);

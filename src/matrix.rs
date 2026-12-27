@@ -186,7 +186,7 @@ impl AccessibilityMatrix {
             .as_mut()
             .ok_or_else(|| Error::Invalid("unknown counting units".into()))?;
         p.source(cache, sizes)?;
-        p.deduplication = deduplication;
+        p.deduplication = cache.resolved_deduplication(deduplication)?;
         Ok(self)
     }
 

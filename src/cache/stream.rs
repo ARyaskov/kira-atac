@@ -81,6 +81,7 @@ fn spool(
     records: impl Iterator<Item = Result<Fragment>>,
     file: &mut File,
     validate_order: bool,
+    collapsed: bool,
 ) -> Result<RecordIndex> {
     let mut index = RecordIndex::default();
     let mut writer = BufWriter::new(file);
@@ -98,6 +99,13 @@ fn spool(
             }) {
                 return Err(invalid("fragment rows are out of sorted input order"));
             }
+        }
+        if collapsed
+            && last_fragment
+                .as_ref()
+                .is_some_and(|last| last.cmp_key(&fragment).is_eq())
+        {
+            return Err(invalid("repeated fragment in declared collapsed library"));
         }
         index.rows = index
             .rows
@@ -121,7 +129,7 @@ fn spool(
             reserved: [0; 7],
         };
         writer.write_all(&row.encode())?;
-        if validate_order {
+        if validate_order || collapsed {
             last_fragment = Some(fragment);
         }
     }
@@ -194,6 +202,7 @@ pub(super) fn write(
     identity: Option<&Identity>,
     memory_bytes: usize,
     sorted: bool,
+    status: super::Deduplication,
 ) -> Result<()> {
     if memory_bytes == 0 {
         return Err(invalid("cache sort memory must be positive"));
@@ -204,11 +213,12 @@ pub(super) fn write(
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut records = tempfile::tempfile_in(parent)?;
+    let collapsed = status == super::Deduplication::Collapsed;
     let index = if sorted {
-        spool(fragments.into_iter(), &mut records, true)?
+        spool(fragments.into_iter(), &mut records, true, collapsed)?
     } else {
         external_sort::with_sorted(fragments, memory_bytes, Some(parent), |ordered| {
-            spool(ordered, &mut records, false)
+            spool(ordered, &mut records, false, collapsed)
         })?
     };
     let contigs = index.contigs.encode()?;
@@ -225,11 +235,13 @@ pub(super) fn write(
     let mut temporary = NamedTempFile::new_in(parent)?;
     {
         let mut writer = CrcWriter::new(BufWriter::new(temporary.as_file_mut()));
-        writer.write_all(&versioned_header(
-            metadata.coordinate_state,
-            lengths,
-            identity.is_some(),
-        )?)?;
+        let mut header = versioned_header(metadata.coordinate_state, lengths, identity.is_some())?;
+        header[15] = match status {
+            super::Deduplication::Unknown => 0,
+            super::Deduplication::Collapsed => 1,
+            super::Deduplication::Uncollapsed => 2,
+        };
+        writer.write_all(&header)?;
         for section in [metadata_bytes, contigs.bytes, barcodes.bytes] {
             writer.write_all(&section)?;
         }
