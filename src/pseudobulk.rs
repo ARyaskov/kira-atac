@@ -16,6 +16,10 @@ pub struct Metadata {
 }
 
 impl Metadata {
+    pub fn headers(&self) -> &[String] {
+        &self.headers
+    }
+
     /// Read a TSV with a named, unique key column. Keep identity and metadata fields together.
     pub fn read(reader: impl BufRead, key: &str) -> Result<Self> {
         let mut rows = data_lines(reader);

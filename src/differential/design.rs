@@ -1,0 +1,411 @@
+//! Resolve a comparison from keyed sample and pseudobulk metadata.
+
+use std::{
+    collections::{BTreeMap, HashSet},
+    io::Write,
+    path::PathBuf,
+};
+
+use clap::Args;
+
+use super::{DifferentialOptions, combinations_within, test, write_tsv};
+use crate::{Error, Result, matrix::AccessibilityMatrix, pseudobulk::Metadata};
+
+/// CLI options shared by the differential methods.
+#[derive(Args, Clone, Debug, Default)]
+pub struct DifferentialDesign {
+    /// Select one value of a pseudobulk grouping column. Repeat for several columns.
+    #[arg(long, value_name = "FIELD=VALUE")]
+    pub stratum: Vec<String>,
+    /// Sample metadata column identifying biological donors. Auto-detects donor_id.
+    #[arg(long)]
+    pub donor_column: Option<String>,
+    /// Write the selected samples and the fitted design in matrix column order.
+    #[arg(long)]
+    pub design_out: Option<PathBuf>,
+    /// Export selected raw pseudobulk counts as a MEX directory for external models.
+    #[arg(long)]
+    pub counts_out: Option<PathBuf>,
+    /// Minimum total count across the selected samples, independent of condition.
+    #[arg(long, default_value_t = 0)]
+    pub min_total_count: u64,
+    /// Minimum number of selected samples with nonzero counts, independent of condition.
+    #[arg(long, default_value_t = 0)]
+    pub min_nonzero_samples: usize,
+}
+
+fn invalid(message: impl Into<String>) -> Error {
+    Error::Invalid(message.into())
+}
+
+#[derive(Debug)]
+pub(super) struct Comparison<'a> {
+    pub matrix: &'a AccessibilityMatrix,
+    pub columns: Vec<usize>,
+    pub contains_feature: Vec<bool>,
+    pub rows: Vec<Sample<'a>>,
+    strata: BTreeMap<&'a str, &'a str>,
+}
+
+#[derive(Debug)]
+pub(super) struct Sample<'a> {
+    pub group_id: &'a str,
+    pub sample_id: &'a str,
+    pub donor: &'a str,
+    pub condition: &'a str,
+    pub treated: bool,
+    pub batch: Option<&'a str>,
+    pub exposure: f64,
+}
+
+fn present<'a>(metadata: &'a Metadata, field: &str) -> Option<&'a str> {
+    metadata
+        .headers()
+        .iter()
+        .find(|name| *name == field)
+        .map(String::as_str)
+}
+
+impl<'a> Comparison<'a> {
+    fn new(
+        matrix: &'a AccessibilityMatrix,
+        groups: &'a Metadata,
+        samples: &'a Metadata,
+        contrast: &'a str,
+        options: &DifferentialOptions,
+        design: &'a DifferentialDesign,
+    ) -> Result<Self> {
+        let contrast_fields: Vec<_> = contrast.split(',').collect();
+        let [field, treated, control] = contrast_fields.as_slice() else {
+            return Err(invalid("contrast requires field,treated,control"));
+        };
+        if treated == control || contrast_fields.iter().any(|value| value.is_empty()) {
+            return Err(invalid(
+                "contrast fields must be nonempty and condition labels must differ",
+            ));
+        }
+        if options.min_replicates < 2 {
+            return Err(invalid(
+                "differential testing requires at least two biological replicates per condition",
+            ));
+        }
+        let donor_field = design
+            .donor_column
+            .as_deref()
+            .or(present(samples, "donor_id"));
+        let batch_field = present(samples, "batch");
+        let mut design_fields = HashSet::from([*field]);
+        for name in donor_field.into_iter().chain(batch_field) {
+            if !design_fields.insert(name) || present(samples, name).is_none() {
+                return Err(invalid(format!(
+                    "missing or repeated sample design field {name}"
+                )));
+            }
+        }
+        let stratum_fields: Vec<_> = groups
+            .headers()
+            .iter()
+            .map(String::as_str)
+            .filter(|&name| {
+                name != "group_id"
+                    && name != "sample_id"
+                    && name != "cell_count"
+                    && !design_fields.contains(name)
+            })
+            .collect();
+        let mut selected = BTreeMap::new();
+        for selector in &design.stratum {
+            let (name, value) = selector
+                .split_once('=')
+                .ok_or_else(|| invalid("stratum requires FIELD=VALUE"))?;
+            if value.is_empty()
+                || !stratum_fields.contains(&name)
+                || selected.insert(name, value).is_some()
+            {
+                return Err(invalid(format!(
+                    "invalid or repeated stratum selector {selector}"
+                )));
+            }
+        }
+
+        let mut rows = Vec::new();
+        let mut columns = Vec::new();
+        let mut strata = BTreeMap::new();
+        let mut sample_ids = HashSet::new();
+        let mut donors = BTreeMap::<&str, [usize; 2]>::new();
+        for (column, group_id) in matrix.barcodes().iter().enumerate() {
+            let mut excluded = false;
+            for (&name, &expected) in &selected {
+                if groups.value(group_id, name)? != expected {
+                    excluded = true;
+                    break;
+                }
+            }
+            if excluded {
+                continue;
+            }
+            let sample_id = groups.value(group_id, "sample_id")?;
+            let condition = samples.value(sample_id, field)?;
+            let is_treated = condition == *treated;
+            if !is_treated && condition != *control {
+                return Err(invalid(format!(
+                    "sample {sample_id} carries condition {condition} outside the contrast"
+                )));
+            }
+            for &name in &design_fields {
+                if present(groups, name).is_some()
+                    && name != "sample_id"
+                    && groups.value(group_id, name)? != samples.value(sample_id, name)?
+                {
+                    return Err(invalid(format!(
+                        "group {group_id} disagrees with sample {sample_id} in {name}"
+                    )));
+                }
+            }
+            for &name in &stratum_fields {
+                let value = groups.value(group_id, name)?;
+                if strata.insert(name, value).is_some_and(|old| old != value) {
+                    return Err(invalid(format!(
+                        "differential comparison mixes strata in {name}. Select one value with --stratum {name}=VALUE"
+                    )));
+                }
+            }
+            if !sample_ids.insert(sample_id) {
+                return Err(invalid(format!(
+                    "sample {sample_id} has multiple pseudobulk columns. Use one stratum per comparison."
+                )));
+            }
+            let donor = donor_field.map_or(Ok(sample_id), |name| samples.value(sample_id, name))?;
+            donors.entry(donor).or_default()[usize::from(is_treated)] += 1;
+            let batch = batch_field
+                .map(|name| samples.value(sample_id, name))
+                .transpose()?;
+            let bounds = matrix.column_offsets();
+            let depth: u128 = matrix.values()[bounds[column]..bounds[column + 1]]
+                .iter()
+                .copied()
+                .map(u128::from)
+                .sum();
+            if depth == 0 {
+                return Err(invalid(format!(
+                    "differential sample {sample_id} has zero library total"
+                )));
+            }
+            rows.push(Sample {
+                group_id,
+                sample_id,
+                donor,
+                condition,
+                treated: is_treated,
+                batch,
+                exposure: depth as f64,
+            });
+            columns.push(column);
+        }
+        if rows.is_empty() {
+            return Err(invalid("no pseudobulk columns match the specified stratum"));
+        }
+        for (donor, counts) in &donors {
+            if counts.iter().sum::<usize>() != 1 {
+                return Err(invalid(format!(
+                    "donor {donor} has repeated samples. Aggregate technical replicates or use a paired model."
+                )));
+            }
+        }
+        if rows
+            .iter()
+            .map(|row| row.batch)
+            .collect::<HashSet<_>>()
+            .len()
+            > 1
+        {
+            return Err(invalid(
+                "samples span multiple batches and cannot be treated as exchangeable.",
+            ));
+        }
+        let treated = rows.iter().filter(|row| row.treated).count();
+        let control = rows.len() - treated;
+        if treated.min(control) < options.min_replicates {
+            return Err(invalid(format!(
+                "differential comparison requires {} biological replicates per condition, found {treated} treated and {control} control",
+                options.min_replicates
+            )));
+        }
+        let mut row_totals = vec![(0u128, 0usize); matrix.features().len()];
+        for column in &columns {
+            let bounds = matrix.column_offsets();
+            for entry in bounds[*column]..bounds[*column + 1] {
+                let stat = &mut row_totals[matrix.row_indices()[entry]];
+                stat.0 += u128::from(matrix.values()[entry]);
+                stat.1 += 1;
+            }
+        }
+        let contains_feature = row_totals
+            .into_iter()
+            .map(|(total, nonzero)| {
+                total >= u128::from(design.min_total_count) && nonzero >= design.min_nonzero_samples
+            })
+            .collect::<Vec<_>>();
+        if !contains_feature.iter().any(|keep| *keep) {
+            return Err(invalid(
+                "no features pass the condition-independent count filter",
+            ));
+        }
+        Ok(Self {
+            matrix,
+            columns,
+            contains_feature,
+            rows,
+            strata,
+        })
+    }
+
+    fn selected_counts(&self) -> Result<AccessibilityMatrix> {
+        let matrix = self.matrix;
+        let mut offsets = vec![0];
+        let mut indices = Vec::new();
+        let mut values = Vec::new();
+        for &column in &self.columns {
+            let bounds = matrix.column_offsets();
+            let range = bounds[column]..bounds[column + 1];
+            indices.extend_from_slice(&matrix.row_indices()[range.clone()]);
+            values.extend_from_slice(&matrix.values()[range]);
+            offsets.push(indices.len());
+        }
+        AccessibilityMatrix::from_csc(
+            matrix.features().to_vec(),
+            self.columns
+                .iter()
+                .map(|&col| matrix.barcodes()[col].clone())
+                .collect(),
+            offsets,
+            indices,
+            values,
+        )
+    }
+
+    fn permutation(&self, options: &DifferentialOptions, writer: &mut dyn Write) -> Result<()> {
+        let conditions: Vec<_> = self.rows.iter().map(|row| row.treated).collect();
+        let treated = conditions.iter().filter(|&&value| value).count();
+        let reduced;
+        let matrix = if self.columns.len() == self.matrix.barcodes().len() {
+            self.matrix
+        } else {
+            reduced = self.selected_counts()?;
+            &reduced
+        };
+        let mut results = test(matrix, &conditions, options)?;
+        let mut keep_iter = self.contains_feature.iter();
+        results.retain(|_| *keep_iter.next().expect("one filter per input feature"));
+        super::adjust_bh(&mut results);
+        let floor = match combinations_within(conditions.len(), treated, options.permutations) {
+            Some(assignments) => {
+                (if treated == conditions.len() - treated {
+                    2.0
+                } else {
+                    1.0
+                }) / assignments as f64
+            }
+            None => 1.0 / (options.permutations + 1) as f64,
+        };
+        eprintln!(
+            "Minimum attainable permutation p-value: {floor}. Tested features: {}.",
+            results.len()
+        );
+        write_tsv(&results, writer)
+    }
+
+    pub fn write_design(&self, mut writer: impl Write) -> Result<()> {
+        write!(
+            writer,
+            "group_id\tsample_id\tdonor_id\tcondition\ttreated\tbatch\texposure"
+        )?;
+        for name in self.strata.keys() {
+            write!(writer, "\tstratum[{name}]")?;
+        }
+        writeln!(writer)?;
+        for sample in &self.rows {
+            write!(
+                writer,
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                sample.group_id,
+                sample.sample_id,
+                sample.donor,
+                sample.condition,
+                u8::from(sample.treated),
+                sample.batch.unwrap_or("NA"),
+                sample.exposure
+            )?;
+            for value in self.strata.values() {
+                write!(writer, "\t{value}")?;
+            }
+            writeln!(writer)?;
+        }
+        writer.flush()?;
+        Ok(())
+    }
+}
+
+pub fn analyze(
+    matrix: &AccessibilityMatrix,
+    groups: &Metadata,
+    samples: &Metadata,
+    contrast: &str,
+    options: &DifferentialOptions,
+    design: &DifferentialDesign,
+    writer: &mut dyn Write,
+) -> Result<()> {
+    let comparison = Comparison::new(matrix, groups, samples, contrast, options, design)?;
+    if let Some(path) = &design.counts_out {
+        if path.symlink_metadata().is_ok() {
+            return Err(invalid(format!(
+                "counts output already exists: {}",
+                path.display()
+            )));
+        }
+        if design
+            .design_out
+            .as_ref()
+            .is_some_and(|design_path| design_path.starts_with(path))
+        {
+            return Err(invalid(
+                "place the design file outside of the new counts directory",
+            ));
+        }
+    }
+    let design_file = design
+        .design_out
+        .as_deref()
+        .map(|destination| -> Result<_> {
+            if destination.symlink_metadata().is_ok() {
+                return Err(invalid(format!(
+                    "design output already exists: {}",
+                    destination.display()
+                )));
+            }
+            let parent = destination
+                .parent()
+                .filter(|path| !path.as_os_str().is_empty())
+                .unwrap_or(std::path::Path::new("."));
+            let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+            comparison.write_design(std::io::BufWriter::new(temporary.as_file_mut()))?;
+            temporary.as_file().sync_all()?;
+            Ok((destination, temporary))
+        })
+        .transpose()?;
+    comparison.permutation(options, &mut *writer)?;
+    writer.flush()?;
+    if let Some(path) = &design.counts_out {
+        if comparison.columns.len() == comparison.matrix.barcodes().len() {
+            comparison.matrix.write_mex(path)?;
+        } else {
+            comparison.selected_counts()?.write_mex(path)?;
+        }
+    }
+    if let Some((path, temporary)) = design_file {
+        temporary
+            .persist_noclobber(path)
+            .map_err(|error| error.error)?;
+    }
+    Ok(())
+}

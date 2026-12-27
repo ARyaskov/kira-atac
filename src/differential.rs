@@ -1,4 +1,4 @@
-//! Two-group differential accessibility for independent pseudobulk samples.
+//! Two-group differential accessibility for pseudobulk samples.
 //!
 //! The response is log2(1 + counts per million), with the column sum as the
 //! library total. The statistic is the treated-minus-control sample mean,
@@ -17,6 +17,10 @@
 use std::{f64::consts::LN_2, fmt, io::Write};
 
 use crate::{Error, Result, matrix::AccessibilityMatrix};
+
+mod design;
+
+pub use design::{DifferentialDesign, analyze};
 
 #[derive(Clone, Copy, Debug)]
 pub struct DifferentialOptions {

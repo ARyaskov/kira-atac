@@ -316,6 +316,8 @@ enum Command {
     },
     /// Compare two conditions using one pseudobulk column per independent sample.
     Differential {
+        #[command(flatten)]
+        design: differential::DifferentialDesign,
         #[arg(long)]
         input: PathBuf,
         #[arg(long)]
@@ -1318,6 +1320,7 @@ fn run(command: Command) -> Result<()> {
             })?;
         }
         Command::Differential {
+            design,
             input: path,
             metadata,
             contrast,
@@ -1326,45 +1329,28 @@ fn run(command: Command) -> Result<()> {
             permutations,
             seed,
         } => {
-            let fields = contrast.split(',').collect::<Vec<_>>();
-            let &[field, treated, control] = fields.as_slice() else {
-                return Err(invalid("contrast requires field,treated,control"));
-            };
-            if treated == control {
-                return Err(invalid("treated and control labels must differ"));
+            if design.design_out.as_ref() == Some(&out) || design.counts_out.as_ref() == Some(&out)
+            {
+                return Err(invalid("design and result paths must differ"));
             }
             let matrix = normalization::read_mex(&path.join("counts"))?;
             let groups = Metadata::read(input(&path.join("groups.tsv"))?, "group_id")?;
             let samples = Metadata::read(input(&metadata)?, "sample_id")?;
-            let mut observed = std::collections::HashSet::new();
-            let mut conditions = Vec::new();
-            for group in matrix.barcodes() {
-                let sample = groups.value(group, "sample_id")?;
-                if !observed.insert(sample) {
-                    return Err(invalid(format!(
-                        "sample {sample} has multiple pseudobulk columns. Use one stratum per comparison."
-                    )));
-                }
-                match samples.value(sample, field)? {
-                    label if label == treated => conditions.push(true),
-                    label if label == control => conditions.push(false),
-                    label => {
-                        return Err(invalid(format!(
-                            "sample {sample} carries condition {label} outside the contrast"
-                        )));
-                    }
-                }
-            }
-            let results = differential::test(
-                &matrix,
-                &conditions,
-                &DifferentialOptions {
-                    min_replicates,
-                    permutations,
-                    seed,
-                },
-            )?;
-            output(&out, |writer| differential::write_tsv(&results, writer))?;
+            output(&out, |writer| {
+                differential::analyze(
+                    &matrix,
+                    &groups,
+                    &samples,
+                    &contrast,
+                    &DifferentialOptions {
+                        min_replicates,
+                        permutations,
+                        seed,
+                    },
+                    &design,
+                    writer,
+                )
+            })?;
         }
         Command::Matrix {
             input: path,
