@@ -1,5 +1,10 @@
 # Peak calling
 
+See [conditional overdispersion](LOCAL_PEAK_BACKGROUND.md) for the
+`--background-rho` option, [sequence exposure](SEQUENCE_EXPOSURE.md)
+for control-derived weights and [donor validation](GEO_DONOR_PEAKS.md)
+for the scope of primary chromosome comparisons.
+
 `call-peaks` operates on Tn5-adjusted fragment rows. Each row supplies one
 insertion at its start and one at its last represented base. Read support is
 separate from the count of insertions. Deduplicate inputs when rows are

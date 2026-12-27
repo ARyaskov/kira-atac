@@ -143,6 +143,9 @@ verified barcode assignments. Maintain donor IDs in sample metadata.
 Keep `groups.tsv` with the pseudobulk count bundle. `members.tsv` records the
 retained cells. See [differential calibration](docs/DIFFERENTIAL_CALIBRATION.md)
 for the limitations of estimated dispersions and sparse paired designs.
+The [paired comparison](docs/POWER_PAIRED_NB.md) measures statistical power
+against Bioconductor. Use a [directional test](docs/POWER_DIRECTIONAL_NB.md)
+only when the direction was fixed before examining the contrast.
 
 ```sh
 kira-atac merge-matrices --input donor-a=matrix-a --input donor-b=matrix-b \

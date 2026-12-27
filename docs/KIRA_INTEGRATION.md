@@ -1,5 +1,13 @@
 # KIRA integration
 
+The table is a historical snapshot. The latest executable checks cover
+[locked and portable references](LOCKED_REFERENCE.md), [intervals](KIRA_INTERVALS_VALIDATION.md)
+and [pair geometry](REAL_ATAC_ALIGNMENTS.md). The earlier local
+`kira-reference` checkout is unavailable in the current workspace.
+A GitHub repository lookup and registry search did not recover the
+crate. KREF import remains unsupported. SAM sequence dictionaries and
+locked Ensembl payloads verify separate reference formats.
+
 The upstream table records default-branch commit lookups, the manifest version
 and the relevant public interfaces found in the manifest, library entry point or
 README. Release metadata and dependency versions come from the crates.io index
@@ -41,7 +49,7 @@ The fragment cache is separate from the sparse count matrix.
 The current BED adapter uses literal contig names and zero-based, half-open
 coordinates. Supply annotations and genome sizes from the same assembly.
 A cache's caller-provided reference label by itself cannot verify assembly
-content. The interval and reference checkouts contain independent CLI tests
+content. The historical interval and reference checkouts contained independent CLI tests
 and query benchmarks. Remote test and benchmark inventories were not verified
 for every project in the table.
 
