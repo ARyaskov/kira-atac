@@ -47,9 +47,9 @@ unsafe fn find_neon(bytes: &[u8], needle: u8) -> Option<usize> {
     use std::arch::aarch64::{vceqq_u8, vdupq_n_u8, vld1q_u8, vmaxvq_u8};
 
     let target = vdupq_n_u8(needle);
-    let mut chunks = bytes.chunks_exact(16);
-    for (index, chunk) in chunks.by_ref().enumerate() {
-        // SAFETY: chunks_exact yields exactly 16 readable bytes and vld1q supports unaligned loads.
+    let (chunks, tail) = bytes.as_chunks::<16>();
+    for (index, chunk) in chunks.iter().enumerate() {
+        // SAFETY: as_chunks yields exactly 16 readable bytes and vld1q supports unaligned loads.
         let input = unsafe { vld1q_u8(chunk.as_ptr()) };
         if vmaxvq_u8(vceqq_u8(input, target)) != 0 {
             return chunk
@@ -58,7 +58,6 @@ unsafe fn find_neon(bytes: &[u8], needle: u8) -> Option<usize> {
                 .map(|offset| index * 16 + offset);
         }
     }
-    let tail = chunks.remainder();
     tail.iter()
         .position(|byte| *byte == needle)
         .map(|offset| bytes.len() - tail.len() + offset)
