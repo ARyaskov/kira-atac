@@ -71,7 +71,20 @@ enum Command {
         coordinates: CoordinateState,
     },
     /// Export KATAC fragments as TSV.
-    ExportFragments(Files),
+    ExportFragments {
+        #[command(flatten)]
+        files: Files,
+        /// Write BGZF and a BED-coordinate index using HTSlib.
+        #[arg(long, value_enum)]
+        index: Option<kira_atac::indexed::Index>,
+    },
+    /// Validate and index sorted plain, gzip or BGZF fragment TSV.
+    IndexFragments {
+        #[command(flatten)]
+        files: Files,
+        #[arg(long, value_enum, default_value = "tbi")]
+        index: kira_atac::indexed::Index,
+    },
     /// Report cache metadata and the row count.
     Inspect {
         #[arg(long)]
@@ -1070,8 +1083,14 @@ fn run(command: Command) -> Result<()> {
                 identity.as_ref(),
             )?;
         }
-        Command::ExportFragments(files) => {
+        Command::IndexFragments { files, index } => {
+            kira_atac::indexed::from_tsv(input(&files.input)?, &files.output, index)?
+        }
+        Command::ExportFragments { files, index } => {
             let cache = Cache::open(files.input)?;
+            if let Some(index) = index {
+                return kira_atac::indexed::from_cache(&cache, &files.output, index);
+            }
             write_fragments(
                 &files.output,
                 cache.fragments().map(|record| record.to_owned()),
