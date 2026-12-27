@@ -1,5 +1,6 @@
 //! Sparse TF-IDF and uncentered latent semantic indexing.
 
+use kira_matrix::{TfidfModel, TfidfProfile};
 use std::collections::HashMap;
 use std::fmt;
 use std::fs::File;
@@ -240,6 +241,18 @@ impl NormalizedMatrix {
     }
 }
 
+impl From<TfidfMethod> for TfidfProfile {
+    fn from(method: TfidfMethod) -> Self {
+        match method {
+            TfidfMethod::Native => Self::KiraNative,
+            TfidfMethod::Signac1 => Self::Signac1,
+            TfidfMethod::Signac2 => Self::Signac2,
+            TfidfMethod::Signac3 => Self::Signac3,
+            TfidfMethod::Signac4 => Self::Signac4,
+        }
+    }
+}
+
 fn check_tfidf_options(options: &TfidfOptions) -> Result<()> {
     if !options.scale.is_finite() || options.scale <= 0.0 {
         return Err(Error::Invalid(
@@ -255,31 +268,17 @@ fn check_tfidf_options(options: &TfidfOptions) -> Result<()> {
 /// Signac 1.17.1's RunTFIDF.default.
 pub fn tfidf(matrix: &AccessibilityMatrix, options: &TfidfOptions) -> Result<NormalizedMatrix> {
     check_tfidf_options(options)?;
-    let mut row_totals = vec![0_u128; matrix.features().len()];
-    for (&row, &count) in matrix.row_indices().iter().zip(matrix.values()) {
-        let amount = if options.method == TfidfMethod::Native {
-            1
-        } else {
-            u128::from(count)
-        };
-        row_totals[row] += amount;
-    }
-    let cells = matrix.barcodes().len() as f64;
-    let idf = row_totals
-        .into_iter()
-        .map(|total| {
-            if options.method == TfidfMethod::Native {
-                return Some(1.0 + ((1.0 + cells) / (1.0 + total as f64)).ln());
-            }
-            if total == 0 {
-                return None;
-            }
-            let weight = cells / total as f64;
-            Some(match options.method {
-                TfidfMethod::Signac2 | TfidfMethod::Signac3 => weight.ln_1p(),
-                _ => weight,
-            })
-        })
+    // A features-by-cells CSC is already the CSR of its transpose.
+    let model = TfidfModel::fit_positional(
+        matrix.view().transpose(),
+        options.scale,
+        options.method.into(),
+    )
+    .map_err(numeric_error)?;
+    let idf = model
+        .idf()
+        .iter()
+        .map(|&weight| (weight > 0.).then_some(weight))
         .collect();
     let parameters = TfidfParameters {
         options: *options,
@@ -333,55 +332,36 @@ fn apply_tfidf(
     matrix: &AccessibilityMatrix,
     parameters: TfidfParameters,
 ) -> Result<NormalizedMatrix> {
-    let mut values = Vec::with_capacity(matrix.values().len());
-    let mut rows = Vec::with_capacity(matrix.row_indices().len());
-    let mut offsets = Vec::with_capacity(matrix.column_offsets().len());
-    offsets.push(0);
-    let TfidfOptions { method, scale } = parameters.options;
-    for boundaries in matrix.column_offsets().windows(2) {
-        let span = boundaries[0]..boundaries[1];
-        let depth: u128 = matrix.values()[span.clone()]
-            .iter()
-            .map(|&count| u128::from(count))
-            .sum();
-        for (&row, &count) in matrix.row_indices()[span.clone()]
-            .iter()
-            .zip(&matrix.values()[span])
-        {
-            let weight = parameters.idf[row].ok_or_else(|| {
-                Error::Invalid(format!(
-                    "cannot project counts for unseen Signac feature {}",
-                    matrix.features()[row].id
-                ))
-            })?;
-            let tf = count as f64 / depth as f64;
-            let value = match method {
-                TfidfMethod::Native => tf * weight * scale,
-                TfidfMethod::Signac1 => (tf * weight * scale).ln_1p(),
-                TfidfMethod::Signac2 => tf * weight,
-                TfidfMethod::Signac3 => (tf * scale).ln_1p() * weight,
-                TfidfMethod::Signac4 => count as f64 * weight,
-            };
-            if !value.is_finite() {
-                return Err(Error::Invalid(
-                    "TF-IDF value exceeded floating-point range".into(),
-                ));
-            }
-            if value > 0.0 {
-                rows.push(row);
-                values.push(value);
-            }
+    for &row in matrix.view().indices() {
+        if parameters.idf[row as usize].is_none() {
+            return Err(Error::Invalid(format!(
+                "cannot project counts for unseen Signac feature {}",
+                matrix.features()[row as usize].id
+            )));
         }
-        offsets.push(values.len());
     }
+    let model = TfidfModel::from_positional_idf(
+        parameters.idf.iter().map(|x| x.unwrap_or(0.)).collect(),
+        parameters.options.scale,
+        parameters.options.method.into(),
+    )
+    .map_err(numeric_error)?;
+    let (offsets, rows, values) = model
+        .transform(matrix.view().transpose())
+        .map_err(numeric_error)?
+        .into_parts();
+    let rows = rows
+        .into_iter()
+        .map(|i| u32::try_from(i).map_err(numeric_error))
+        .collect::<Result<_>>()?;
     Ok(NormalizedMatrix {
         features: matrix.features().to_vec(),
         barcodes: matrix.barcodes().to_vec(),
         data: Csc::new(
             matrix.features().len(),
             matrix.barcodes().len(),
-            offsets.into_iter().map(|x| x as u64).collect(),
-            rows.into_iter().map(|x| x as u32).collect(),
+            offsets,
+            rows,
             values,
         )?,
         parameters: Some(parameters),
@@ -1051,6 +1031,28 @@ mod tests {
             gz.finish()?;
             assert!(read_mex(&dir).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn signac_projection_rejects_previously_empty_features() -> Result<()> {
+        let counts = example()?;
+        let reference = tfidf(
+            &counts,
+            &TfidfOptions {
+                method: TfidfMethod::Signac1,
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(reference.parameters().unwrap().idf()[2], None);
+        let query = AccessibilityMatrix::from_compact(
+            counts.features().to_vec(),
+            vec!["q".into()],
+            vec![0, 1],
+            vec![2],
+            vec![1],
+        )?;
+        assert!(tfidf_with_parameters(&query, reference.parameters().unwrap()).is_err());
         Ok(())
     }
 
