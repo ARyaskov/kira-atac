@@ -196,16 +196,22 @@ enum Command {
     },
     /// Retain bases supported by multiple independent peak sets.
     ConsensusPeaks {
+        #[arg(long)]
+        contig_aliases: Option<PathBuf>,
         /// Input identified as sample=path. Repeat for each independent sample.
         #[arg(long, required = true)]
         input: Vec<String>,
         #[arg(long)]
         out: PathBuf,
+        #[arg(long)]
+        sizes: Option<PathBuf>,
         #[arg(long, default_value_t = 2)]
         min_samples: usize,
     },
     /// Annotate peaks with overlap and nearest-TSS relationships.
     AnnotatePeaks {
+        #[arg(long)]
+        contig_aliases: Option<PathBuf>,
         #[arg(long)]
         input: PathBuf,
         #[arg(long)]
@@ -219,6 +225,8 @@ enum Command {
     },
     /// Count accessibility in annotated gene bodies and promoters.
     GeneActivity {
+        #[arg(long)]
+        contig_aliases: Option<PathBuf>,
         #[arg(long)]
         input: PathBuf,
         #[arg(long)]
@@ -700,9 +708,9 @@ fn validate_bounds<'a>(
 }
 
 #[derive(Default)]
-struct Aliases(std::collections::HashMap<String, String>);
+struct ReferenceContext(std::collections::HashMap<String, String>);
 
-impl Aliases {
+impl ReferenceContext {
     fn read(path: Option<&Path>) -> Result<Self> {
         let mut aliases = Self::default();
         let Some(path) = path else { return Ok(aliases) };
@@ -758,6 +766,31 @@ impl Aliases {
         self.apply(features.iter_mut().map(|f| &mut f.contig))?;
         Ok(features)
     }
+    fn bed6(&self, path: &Path) -> Result<Box<dyn BufRead>> {
+        if self.0.is_empty() {
+            return input(path);
+        }
+        let mut text = Vec::new();
+        let mut seen = std::collections::HashMap::new();
+        for line in input(path)?.lines() {
+            let line = line?;
+            if !line.starts_with('#')
+                && let Some((name, rest)) = line.split_once('\t')
+            {
+                let target = self.0.get(name).map_or(name, String::as_str);
+                if seen
+                    .insert(target.to_string(), name.to_string())
+                    .is_some_and(|old| old != name)
+                {
+                    return Err(invalid("ambiguous gene contig aliases"));
+                }
+                writeln!(text, "{target}\t{rest}")?;
+            } else {
+                writeln!(text, "{line}")?;
+            }
+        }
+        Ok(Box::new(io::Cursor::new(text)))
+    }
     fn tss(&self, path: &Path) -> Result<Vec<qc::TssSite>> {
         let mut sites = qc::read_tss_bed(input(path)?)?;
         self.apply(sites.iter_mut().map(|f| &mut f.contig))?;
@@ -770,6 +803,21 @@ fn identify(sizes: &[(String, u64)], fasta: Option<&Path>) -> Result<Identity> {
         Some(path) => Identity::new(sizes, Some(&mut input(path)?)),
         None => Identity::new(sizes, None),
     }
+}
+
+fn mitochondrial(cache: &Cache, sizes: Option<&[(String, u64)]>, names: &[String]) -> Result<()> {
+    for name in names {
+        if let Some(sizes) = sizes {
+            if !sizes.iter().any(|(c, _)| c == name) {
+                return Err(invalid(format!("unknown mitochondrial contig {name}")));
+            }
+        } else if !cache.contig_counts().any(|(c, _)| c == name) {
+            return Err(invalid(format!(
+                "unobserved mitochondrial contig {name}. Supply --sizes to verify an empty contig"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn checked_sizes(cache: &Cache, sizes: &[(String, u64)]) -> Result<()> {
@@ -948,7 +996,7 @@ fn run_workflow(options: RunFiles) -> Result<()> {
     };
     let sizes = matrix::read_genome_sizes(input(&options.sizes)?)?;
     let identity = identify(&sizes, options.reference_fasta.as_deref())?;
-    let aliases = Aliases::read(options.contig_aliases.as_deref())?;
+    let aliases = ReferenceContext::read(options.contig_aliases.as_deref())?;
     let peaks = aliases.features(&options.peaks)?;
     let blacklist = options
         .blacklist
@@ -993,11 +1041,11 @@ fn run_workflow(options: RunFiles) -> Result<()> {
             .map(qc::read_barcode_list)
             .transpose()?;
         if !options.cell_filters.mitochondrial_contigs.is_empty() {
-            for name in &options.cell_filters.mitochondrial_contigs {
-                if !sizes.iter().any(|(contig, _)| contig == name) {
-                    return Err(invalid(format!("unknown mitochondrial contig {name}")));
-                }
-            }
+            mitochondrial(
+                &cache,
+                Some(&sizes),
+                &options.cell_filters.mitochondrial_contigs,
+            )?;
             qc_options.mitochondrial_contigs = options.cell_filters.mitochondrial_contigs.clone();
         }
         let report = qc::compute_cache(
@@ -1374,16 +1422,30 @@ fn run(command: Command) -> Result<()> {
             })?;
         }
         Command::ConsensusPeaks {
+            contig_aliases,
             input: sets,
+            sizes,
             out,
             min_samples,
         } => {
+            let aliases = ReferenceContext::read(contig_aliases.as_deref())?;
+            let sizes = sizes
+                .map(|path| matrix::read_genome_sizes(input(&path)?))
+                .transpose()?;
             let mut sources = Vec::new();
+            let mut seen = std::collections::HashSet::new();
             for set in &sets {
                 let (sample, path) = set
                     .split_once('=')
                     .ok_or_else(|| invalid("each consensus input must be sample=path"))?;
-                sources.push((sample, matrix::read_bed(input(Path::new(path))?)?));
+                if path != "-" && !seen.insert(fs::canonicalize(path)?) {
+                    return Err(invalid("reused consensus input"));
+                }
+                let peaks = aliases.features(Path::new(path))?;
+                if let Some(sizes) = &sizes {
+                    validate_feature_bounds(&peaks, sizes)?;
+                }
+                sources.push((sample, peaks));
             }
             let peaks = peaks::consensus_peaks(
                 sources
@@ -1409,18 +1471,22 @@ fn run(command: Command) -> Result<()> {
             })?;
         }
         Command::AnnotatePeaks {
+            contig_aliases,
             input: path,
             genes,
             sizes,
             out,
             upstream,
         } => {
-            let features = matrix::read_bed(input(&path)?)?;
+            let context = ReferenceContext::read(contig_aliases.as_deref())?;
+            let features = context.features(&path)?;
             let sizes = matrix::read_genome_sizes(input(&sizes)?)?;
-            let annotations = annotation::annotate(&features, input(&genes)?, &sizes, upstream)?;
+            let annotations =
+                annotation::annotate(&features, context.bed6(&genes)?, &sizes, upstream)?;
             output(&out, |writer| annotation::write_tsv(&annotations, writer))?;
         }
         Command::GeneActivity {
+            contig_aliases,
             input: cache_path,
             genes,
             sizes,
@@ -1437,7 +1503,9 @@ fn run(command: Command) -> Result<()> {
                 GeneRegion::Promoter => ActivityRegion::Promoter,
                 GeneRegion::GeneBodyPlusPromoter => ActivityRegion::GeneBodyAndPromoter,
             };
-            let features = gene_activity::regions(input(&genes)?, &sizes, region, upstream)?;
+            let context = ReferenceContext::read(contig_aliases.as_deref())?;
+            let features = gene_activity::regions(context.bed6(&genes)?, &sizes, region, upstream)?;
+            check_regions(&cache, &features, "gene activity")?;
             let matrix = matrix::from_cache(
                 &cache,
                 &features,
@@ -1498,7 +1566,7 @@ fn run(command: Command) -> Result<()> {
             tss_flank_end,
         } => {
             let cache = Cache::open(path)?;
-            let aliases = Aliases::read(contig_aliases.as_deref())?;
+            let aliases = ReferenceContext::read(contig_aliases.as_deref())?;
             let peaks = peaks.map(|path| aliases.features(&path)).transpose()?;
             let blacklist = blacklist.map(|path| aliases.features(&path)).transpose()?;
             if let Some(features) = &peaks {
@@ -1526,6 +1594,7 @@ fn run(command: Command) -> Result<()> {
                     validate_feature_bounds(features, sizes)?;
                 }
             }
+            mitochondrial(&cache, sizes.as_deref(), &options.mitochondrial_contigs)?;
             let tss = if let (Some(tss), Some(sizes)) = (tss, sizes) {
                 let sites = aliases.tss(&tss)?;
                 reference::check_overlap(&cache, sites.iter().map(|f| f.contig.as_str()), "TSS")?;
@@ -1908,7 +1977,8 @@ fn run(command: Command) -> Result<()> {
             }
             let matrix = match (matrix_type, features, sizes.as_deref(), bin_size) {
                 (MatrixType::Peaks | MatrixType::Custom, Some(features), sizes, None) => {
-                    let features = Aliases::read(contig_aliases.as_deref())?.features(&features)?;
+                    let features =
+                        ReferenceContext::read(contig_aliases.as_deref())?.features(&features)?;
                     if let Some(sizes) = sizes {
                         validate_feature_bounds(&features, sizes)?;
                     }

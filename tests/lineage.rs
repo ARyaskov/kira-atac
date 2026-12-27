@@ -187,3 +187,71 @@ fn unknown_support_does_not_imply_unique_fragments() {
             .contains("x\t1\t2\t0.5\t")
     );
 }
+
+#[test]
+fn shared_reference_checks_include_consensus_genes_and_qc() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    fixture(d);
+    fs::write(d.join("sizes"), "c\t9\nmt\t100\n").unwrap();
+    fs::write(d.join("aliases"), "chrC\tc\n").unwrap();
+    fs::write(d.join("genes"), "chrC\t0\t9\tgene\t0\t+\n").unwrap();
+    run(
+        d,
+        &[
+            "gene-activity",
+            "--input",
+            "k",
+            "--sizes",
+            "sizes",
+            "--genes",
+            "genes",
+            "--contig-aliases",
+            "aliases",
+            "--out",
+            "gene",
+        ],
+        true,
+    );
+    run(
+        d,
+        &[
+            "qc",
+            "--input",
+            "k",
+            "--out",
+            "qc",
+            "--mitochondrial-contigs",
+            "typo",
+        ],
+        false,
+    );
+    run(
+        d,
+        &[
+            "qc",
+            "--input",
+            "k",
+            "--out",
+            "qc",
+            "--mitochondrial-contigs",
+            "mt",
+            "--sizes",
+            "sizes",
+        ],
+        true,
+    );
+    run(
+        d,
+        &[
+            "consensus-peaks",
+            "--input",
+            "A=p",
+            "--input",
+            "B=./p",
+            "--out",
+            "bias",
+        ],
+        false,
+    );
+}
