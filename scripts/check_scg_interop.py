@@ -40,13 +40,29 @@ def verify(atac, scg, root):
     assert h5ad.var["feature_type"].tolist() == ["Peaks"] * 2
     assert h5ad.layers["counts"].dtype == np.uint64
 
+    # An independently ordered RNA assay must remain keyed by barcode.
+    rna = root / "rna"
+    rna.mkdir()
+    (rna / "matrix.mtx").write_text(
+        "%%MatrixMarket matrix coordinate integer general\n1 3 3\n1 1 31\n1 2 17\n1 3 23\n")
+    (rna / "barcodes.tsv").write_text("002-1\n003-1\n001-1\n")
+    (rna / "features.tsv").write_text("G1\tG1\tGene Expression\n")
     (root / "layers.json").write_text(json.dumps([{
+        "assay": "RNA", "layer": "counts", "input": "rna",
+        "feature_type": "Gene Expression",
+    }, {
         "assay": "ATAC", "layer": "counts", "input": "atac.h5ad",
         "feature_type": "Peaks", "source_layer": "counts",
     }]), encoding="ascii")
     run(scg, root, "layers", "create", "--manifest", "layers.json", "--out", "exchange.scg")
     run(scg, root, "layers", "export", "--input", "exchange.scg",
         "--assay", "ATAC", "--layer", "counts", "--out", "downstream")
+    run(scg, root, "layers", "export", "--input", "exchange.scg",
+        "--assay", "RNA", "--layer", "counts", "--out", "rna-out")
+    rna_names = (root / "rna-out/barcodes.tsv").read_text().splitlines()
+    rna_counts = mmread(root / "rna-out/matrix.mtx", spmatrix=False).toarray().ravel()
+    by_name = dict(zip(rna_names, rna_counts, strict=True))
+    assert [by_name[key] for key in BARCODES] == [17, 23, 31]
     matrix = root / "downstream/matrix.mtx"
     assert matrix.read_text(encoding="ascii").splitlines()[0] == "%%MatrixMarket matrix coordinate integer general"
     actual = mmread(matrix, spmatrix=False).tocsc()
