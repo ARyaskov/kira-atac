@@ -22,6 +22,9 @@ pub enum Profile {
     Native,
     SignacFast,
     Archr,
+    /// ArchR TSS score with a minimum flank density and three decimal places.
+    #[value(name = "archr-tss")]
+    ArchrTss,
 }
 
 impl Profile {
@@ -33,7 +36,7 @@ impl Profile {
                 flank_start: 901,
                 flank_end: 1000,
             },
-            Self::Archr => TssOptions {
+            Self::Archr | Self::ArchrTss => TssOptions {
                 center_radius: 50,
                 flank_start: 1901,
                 flank_end: 2000,
@@ -135,12 +138,22 @@ pub struct TssIndex {
     sites: HashMap<String, Vec<(u64, bool)>>,
     lengths: HashMap<String, u64>,
     options: TssOptions,
+    archr_scored: bool,
     center_bases: u64,
     flank_bases: u64,
 }
 
 impl TssIndex {
     pub fn new(sites: &[TssSite], sizes: &[(String, u64)], options: TssOptions) -> Result<Self> {
+        Self::new_for_profile(sites, sizes, options, Profile::Native)
+    }
+
+    pub fn new_for_profile(
+        sites: &[TssSite],
+        sizes: &[(String, u64)],
+        options: TssOptions,
+        profile: Profile,
+    ) -> Result<Self> {
         if options.center_radius >= options.flank_start
             || options.flank_start > options.flank_end
             || options.flank_end > i64::MAX as u64
@@ -157,6 +170,7 @@ impl TssIndex {
             sites: HashMap::new(),
             lengths,
             options,
+            archr_scored: profile == Profile::ArchrTss,
             center_bases: 0,
             flank_bases: 0,
         };
@@ -173,11 +187,10 @@ impl TssIndex {
                     site.contig
                 )));
             }
-            index
-                .sites
-                .entry(site.contig.clone())
-                .or_default()
-                .push((site.position, site.strand == Strand::Reverse));
+            index.sites.entry(site.contig.clone()).or_default().push((
+                site.position,
+                !index.archr_scored && site.strand == Strand::Reverse,
+            ));
         }
         for (contig, positions) in &mut index.sites {
             let length = index.lengths[contig];
@@ -450,6 +463,11 @@ fn compute_inner<'a>(
             "TSS enrichment requires Tn5-adjusted fragments".into(),
         ));
     }
+    if tss.is_some_and(|index| index.archr_scored != (options.profile == Profile::ArchrTss)) {
+        return Err(Error::Invalid(
+            "TSS index and QC score profile disagree".into(),
+        ));
+    }
     let mitochondrial = options
         .mitochondrial_contigs
         .iter()
@@ -587,7 +605,18 @@ fn compute_inner<'a>(
                 .hit_peaks
                 .map(|peaks| peaks.len())
                 .or(cell.row.accessible_peaks);
-            if let Some(index) = tss {
+            if let Some(index) = tss.filter(|index| index.archr_scored) {
+                // ArchR normalizes by nominal window lengths for a single TSS.
+                // Counts pool insertions across distinct unstranded sites.
+                if index.center_bases > 0 {
+                    let window = 2.0 * index.options.center_radius as f64 + 1.0;
+                    let flank = (index.options.flank_end - index.options.flank_start + 1) as f64;
+                    let flank_density = (cell.row.tss_flank_insertions as f64 / flank).max(0.2);
+                    let score =
+                        2.0 * (cell.row.tss_center_insertions as f64 / window) / flank_density;
+                    cell.row.tss_enrichment = Some((score * 1000.0).round_ties_even() / 1000.0);
+                }
+            } else if let Some(index) = tss {
                 cell.row.tss_flank_imputed = cell.row.tss_flank_insertions == 0 && mean_flank > 0.;
                 cell.row.tss_enrichment = ratio(cell.row.tss_center_insertions, index.center_bases)
                     .zip(

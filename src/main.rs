@@ -654,7 +654,7 @@ fn run(mut command: Command, resources: limits::ResourceLimits) -> Result<()> {
             let tss = if let (Some(tss), Some(sizes)) = (tss, sizes) {
                 let sites = aliases.tss(&tss)?;
                 reference::check_overlap(&cache, sites.iter().map(|f| f.contig.as_str()), "TSS")?;
-                Some(TssIndex::new(
+                Some(TssIndex::new_for_profile(
                     &sites,
                     &sizes,
                     TssOptions {
@@ -663,6 +663,7 @@ fn run(mut command: Command, resources: limits::ResourceLimits) -> Result<()> {
                         flank_start: tss_flank_start.unwrap_or(qc_profile.windows().flank_start),
                         flank_end: tss_flank_end.unwrap_or(qc_profile.windows().flank_end),
                     },
+                    qc_profile,
                 )?)
             } else {
                 None

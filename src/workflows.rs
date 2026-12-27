@@ -154,7 +154,12 @@ pub(super) fn run_workflow(options: RunFiles, resources: limits::ResourceLimits)
             .as_ref()
             .map(|sites| {
                 reference::check_overlap(&cache, sites.iter().map(|f| f.contig.as_str()), "TSS")?;
-                TssIndex::new(sites, &sizes, options.qc_profile.windows())
+                TssIndex::new_for_profile(
+                    sites,
+                    &sizes,
+                    options.qc_profile.windows(),
+                    options.qc_profile,
+                )
             })
             .transpose()?;
         let mut qc_options = QcOptions::new(options.coordinates);

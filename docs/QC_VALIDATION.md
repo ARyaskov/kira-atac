@@ -85,3 +85,36 @@ The BED3 file with the producer intervals in original order had SHA-256
 The BED6 file used sequential IDs tss_1 through tss_236 and score zero.
 Its SHA-256 was
 587726914129ccc991ee52e2b79dfe7cc0452db2152d0dd3e14ad6962f90c3c5.
+
+## ArchR TSS score normalization
+
+The `archr-tss` profile also applies the score formula in ArchR
+1.0.3. It counts against distinct TSS coordinates without regard to
+strand after resolving each stranded BED TSS to one base. The offset
+profile uses genomic orientation in this mode. A TSS is scored as
+two times the center count per nominal window base divided by the
+larger of 0.2 and the flank count per nominal single-flank base. Counts
+are summed across sites before this calculation. Scores are reported
+to three decimal places. Nominal lengths remain unchanged if windows
+abut a contig boundary. KIRA continues to use the adjusted-cache cut
+coordinates and its own fragment admission rules.
+
+For a 101-base center with two cuts, zero flank cuts give 0.198. Forty
+cuts across two 100-base flanks give 0.099. The regression checks
+both cases using the QC command and the complete single-library
+workflow. The original `archr` profile retains its window-only
+convention and returns NA when the flank denominator is zero.
+
+The normalization follows [ArchR 1.0.3 CreateArrow.R](https://github.com/GreenleafLab/ArchR/blob/v1.0.3/R/CreateArrow.R).
+
+The independent reference reproduced both values by executing the
+released R function in R 4.6.2 with GenomicRanges. The fixture replaces
+Arrow input and counting with in-memory endpoint ranges and counts
+overlaps independently. The release function generates the windows,
+deduplicates sites, and computes the reported scores.
+
+    python3 scripts/check_archr_tss_formula.py ArchR-1.0.3/R/CreateArrow.R
+
+The full `createArrowFiles` path requires an installed ArchR environment.
+Its installation did not complete in the reference environment due to
+temporary disk capacity.
