@@ -89,11 +89,27 @@ pub enum Clipping {
     Soft,
 }
 
+/// Allowed relative positions of the aligned mates, before clipping.
+#[derive(Clone, Copy, Debug, Default, ValueEnum, PartialEq, Eq)]
+pub enum PairGeometry {
+    /// Require ordered starts and ends. Normal overlaps are accepted.
+    #[default]
+    Ordered,
+    /// Also permit mates nested within their partner.
+    Containment,
+    /// Also permit overlapping mates extending past each other's 5-prime ends.
+    Dovetail,
+    /// Reject all overlapping mates.
+    Disjoint,
+}
+
 const SORT_MEMORY: usize = 64 * 1024 * 1024;
 
 /// Pairing and external fragment sort policies.
 #[derive(Args, Clone, Debug)]
 pub struct AlignmentPolicy {
+    #[arg(long, value_enum, default_value = "ordered")]
+    pub pair_geometry: PairGeometry,
     /// Input is sorted lexicographically by QNAME, as with samtools sort -N.
     #[arg(long)]
     pub name_sorted: bool,
@@ -114,6 +130,7 @@ pub struct AlignmentPolicy {
 impl Default for AlignmentPolicy {
     fn default() -> Self {
         Self {
+            pair_geometry: Default::default(),
             name_sorted: false,
             mate_barcodes: MateBarcodes::OneOrBoth,
             clipping: Clipping::Aligned,
@@ -134,6 +151,12 @@ pub struct AlignmentReport {
     pub qc_failed_records: u64,
     pub low_or_unavailable_mapq_records: u64,
     pub chimeric_records: u64,
+    pub orientation_filtered_pairs: u64,
+    pub mate_filtered_pairs: u64,
+    pub containment_filtered_pairs: u64,
+    pub dovetail_filtered_pairs: u64,
+    pub overlap_filtered_pairs: u64,
+    pub outward_filtered_pairs: u64,
     pub inconsistent_pairs: u64,
     pub pairs_with_filtered_mates: u64,
     pub clipping_filtered_pairs: u64,
@@ -165,6 +188,18 @@ impl AlignmentReport {
                 self.low_or_unavailable_mapq_records,
             ),
             ("chimeric_records", self.chimeric_records),
+            (
+                "orientation_filtered_pairs",
+                self.orientation_filtered_pairs,
+            ),
+            ("mate_filtered_pairs", self.mate_filtered_pairs),
+            (
+                "containment_filtered_pairs",
+                self.containment_filtered_pairs,
+            ),
+            ("dovetail_filtered_pairs", self.dovetail_filtered_pairs),
+            ("overlap_filtered_pairs", self.overlap_filtered_pairs),
+            ("outward_filtered_pairs", self.outward_filtered_pairs),
             ("inconsistent_pairs", self.inconsistent_pairs),
             ("pairs_with_filtered_mates", self.pairs_with_filtered_mates),
             ("clipping_filtered_pairs", self.clipping_filtered_pairs),
@@ -594,18 +629,32 @@ fn resolve_pair(
     report: &mut AlignmentReport,
 ) -> Option<(usize, u64, u64, String)> {
     let (forward, reverse) = if a.reverse { (b, a) } else { (a, b) };
-    if forward.first == reverse.first
-        || forward.reverse
-        || !reverse.reverse
-        || forward.contig != reverse.contig
+    let rejection = if forward.first == reverse.first || forward.reverse || !reverse.reverse {
+        Some(&mut report.orientation_filtered_pairs)
+    } else if forward.contig != reverse.contig
         || forward.start != reverse.mate_start
         || reverse.start != forward.mate_start
         || !forward.mate_reverse
         || reverse.mate_reverse
-        || forward.start > reverse.start
-        || forward.end > reverse.end
-        || forward.start >= reverse.end
     {
+        Some(&mut report.mate_filtered_pairs)
+    } else if forward.start >= reverse.end {
+        Some(&mut report.outward_filtered_pairs)
+    } else if forward.start > reverse.start && forward.end > reverse.end {
+        (policy.pair_geometry != PairGeometry::Dovetail)
+            .then_some(&mut report.dovetail_filtered_pairs)
+    } else if forward.start > reverse.start || forward.end > reverse.end {
+        matches!(
+            policy.pair_geometry,
+            PairGeometry::Ordered | PairGeometry::Disjoint
+        )
+        .then_some(&mut report.containment_filtered_pairs)
+    } else {
+        (policy.pair_geometry == PairGeometry::Disjoint && forward.end > reverse.start)
+            .then_some(&mut report.overlap_filtered_pairs)
+    };
+    if let Some(counter) = rejection {
+        *counter += 1;
         report.inconsistent_pairs += 1;
         return None;
     }
@@ -647,6 +696,7 @@ fn resolve_pair(
         };
         (start, end) = (left, right);
     }
+    // Only the strand-specific 5-prime ends define insertion sites.
     if options.tn5_shift {
         // The raw end is exclusive. Shifting it preserves the half-open BED convention.
         if end - start <= 9 {

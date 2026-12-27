@@ -210,3 +210,51 @@ fn soft_projection_rejects_an_endpoint_outside_the_reference() {
             .contains("clipping_filtered_pairs\t1\n")
     );
 }
+
+#[test]
+fn five_prime_endpoints_and_geometry_are_independent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut sam = HEADER.to_owned();
+    for (i, (f, r, len)) in [(11, 17, 10), (11, 13, 20), (14, 11, 10), (31, 11, 10)]
+        .into_iter()
+        .enumerate()
+    {
+        sam.push_str(&format!("r{i}\t99\tchr1\t{f}\t60\t{len}M\t=\t{r}\t0\t*\t*\tCB:Z:B{i}\nr{i}\t147\tchr1\t{r}\t60\t10M\t=\t{f}\t0\t*\t*\tCB:Z:B{i}\n"));
+    }
+    fs::write(root.join("pairs.sam"), sam).unwrap();
+    for (mode, n) in [
+        ("ordered", 1),
+        ("disjoint", 0),
+        ("containment", 2),
+        ("dovetail", 3),
+    ] {
+        let report = format!("{mode}.tsv");
+        success(convert(
+            root,
+            &[
+                "--input",
+                "pairs.sam",
+                "--output",
+                mode,
+                "--pair-geometry",
+                mode,
+                "--alignment-report",
+                &report,
+            ],
+        ));
+        let text = fs::read_to_string(root.join(mode)).unwrap();
+        assert_eq!(text.lines().count(), n, "{text}");
+        if n >= 2 {
+            assert!(text.contains("chr1\t10\t22\tB1\t1"));
+        }
+        let metrics = fs::read_to_string(root.join(report)).unwrap();
+        assert!(metrics.contains("outward_filtered_pairs\t1"));
+        if mode == "ordered" {
+            assert!(
+                metrics.contains("containment_filtered_pairs\t1")
+                    && metrics.contains("dovetail_filtered_pairs\t1")
+            );
+        }
+    }
+}

@@ -62,3 +62,15 @@ whose mates were unavailable in the slice. The source is a bulk WGS
 sample, so this comparison validates real paired-record decoding and
 fragment-building behavior with a fixed bulk barcode. The controlled
 fixture covers ATAC coordinate adjustment and mate barcode agreement.
+
+## Mate geometry
+
+`--pair-geometry ordered` preserves the original requirement of ordered starts
+and ends, including ordinary overlaps. `disjoint` forbids overlap.
+`containment` additionally accepts nested alignments relative to ordered mode.
+`dovetail` also accepts overlapping reads that pass both opposing ends.
+Crossed or equal 5-prime coordinates are always rejected. The fragment is
+bounded by the forward start and reverse exclusive end, even for nested
+pairs. Geometry is evaluated on aligned intervals before optional soft-clip
+extension and Tn5 adjustment. Compare the reason counters and length
+distribution before changing the default for an assay.
