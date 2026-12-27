@@ -150,6 +150,8 @@ enum Command {
     },
     /// Call enriched fixed-width insertion windows from a KATAC cache.
     CallPeaks {
+        #[command(flatten)]
+        design: peaks::PeakDesign,
         #[arg(long)]
         input: PathBuf,
         #[arg(long)]
@@ -961,6 +963,7 @@ fn run(command: Command) -> Result<()> {
             write_features(&files.output, &coverage::unify_peaks(&features, max_gap)?)?;
         }
         Command::CallPeaks {
+            design,
             input: path,
             sizes,
             out,
@@ -970,33 +973,19 @@ fn run(command: Command) -> Result<()> {
         } => {
             let cache = Cache::open(path)?;
             let sizes = matrix::read_genome_sizes(input(&sizes)?)?;
-            let peaks = peaks::call_peaks_from(
-                cache.fragments(),
-                &sizes,
-                &PeakOptions {
-                    bin_size,
-                    max_q_value: max_q,
-                    min_insertions,
-                    coordinates: cache.metadata().coordinate_state,
-                },
-            )?;
             output(&out, |writer| {
-                for peak in peaks {
-                    writeln!(
-                        writer,
-                        "{}\t{}\t{}\t{}:{}-{}\t{}\t{}\t{}",
-                        peak.contig,
-                        peak.start,
-                        peak.end,
-                        peak.contig,
-                        peak.start,
-                        peak.end,
-                        peak.insertions,
-                        peak.p_value,
-                        peak.q_value
-                    )?;
-                }
-                Ok(())
+                peaks::analyze(
+                    &cache,
+                    &sizes,
+                    &PeakOptions {
+                        bin_size,
+                        max_q_value: max_q,
+                        min_insertions,
+                        coordinates: cache.metadata().coordinate_state,
+                    },
+                    &design,
+                    writer,
+                )
             })?;
         }
         Command::ConsensusPeaks {

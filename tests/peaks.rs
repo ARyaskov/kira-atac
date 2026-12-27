@@ -1,0 +1,204 @@
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+};
+
+use kira_atac::{
+    cache::{Cache, CacheMetadata},
+    fragment::{CoordinateState, Fragment},
+};
+use tempfile::{TempDir, tempdir};
+
+struct Fixture {
+    dir: TempDir,
+}
+
+impl Fixture {
+    fn new(sizes: &str, fragments: Vec<Fragment>) -> Self {
+        let fixture = Self {
+            dir: tempdir().unwrap(),
+        };
+        fixture.write("genome.sizes", sizes);
+        Cache::write_new(
+            fixture.path("sample.katac"),
+            &CacheMetadata {
+                sample: "sample".into(),
+                library: "library".into(),
+                reference: "test".into(),
+                coordinate_state: CoordinateState::Tn5Adjusted,
+            },
+            &fragments,
+        )
+        .unwrap();
+        fixture
+    }
+
+    fn write(&self, name: &str, contents: &str) {
+        fs::write(self.path(name), contents).unwrap();
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn peaks(&self, output: &str, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_kira-atac"))
+            .current_dir(self.dir.path())
+            .args([
+                "call-peaks",
+                "--input",
+                "sample.katac",
+                "--sizes",
+                "genome.sizes",
+                "--bin-size",
+                "100",
+                "--out",
+                output,
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn result(&self, output: &str, args: &[&str]) -> String {
+        let result = self.peaks(output, args);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr),
+        );
+        fs::read_to_string(self.path(output)).unwrap()
+    }
+}
+
+fn fragment(barcode: String, start: u64, end: u64) -> Fragment {
+    Fragment {
+        contig: String::from("chr1"),
+        start,
+        end,
+        barcode,
+        // Insertion calls count fragment rows, even when support is greater than one.
+        support: 9,
+        strand: None,
+    }
+}
+
+#[test]
+fn local_peak_uses_callable_exposure_and_keeps_tested_and_refined_coordinates_separate() {
+    let barcodes: Vec<_> = (0..20).map(|i| format!("chosen{i}")).collect();
+    let mut fragments: Vec<_> = barcodes
+        .iter()
+        .map(|barcode| fragment(barcode.clone(), 200, 202))
+        .collect();
+    // Distinct rows in the selected cells where both endpoints are masked.
+    fragments.extend(
+        barcodes
+            .iter()
+            .map(|barcode| fragment(barcode.clone(), 224, 227)),
+    );
+    // A separate population with as many accessible insertions at a different locus.
+    fragments.extend((0..20).map(|i| fragment(format!("other{i}"), 700, 702)));
+    let fixture = Fixture::new("chr1\t1000\n", fragments);
+    fixture.write("cells.tsv", &format!("{}\n", barcodes.join("\n")));
+    fixture.write("blacklist.bed", "chr1\t220\t240\nchr1\t900\t1000\n");
+    fixture.write("unmappable.bed", "chr1\t230\t245\n");
+
+    let output = fixture.result(
+        "local.bed",
+        &[
+            "--method",
+            "local",
+            "--background-radius",
+            "100,200",
+            "--blacklist",
+            "blacklist.bed",
+            "--unmappable",
+            "unmappable.bed",
+            "--barcodes",
+            "cells.tsv",
+        ],
+    );
+    let lines: Vec<_> = output.lines().collect();
+    assert_eq!(lines.len(), 1, "{output}");
+    let fields: Vec<_> = lines[0].split('\t').collect();
+    assert_eq!(&fields[..5], &["chr1", "200", "202", "chr1:200-300", "40"]);
+    assert_eq!(&fields[7..], &["200", "200", "300"]);
+
+    // The merged mask removes 25 bases from the bin and its neighborhood.
+    // At the limiting radius all 20 observations of either class fall in
+    // the bin, so the exact binomial tail is simply (75/275)^20.
+    let p = 2.0 * (75.0_f64 / 275.0).powi(20);
+    let h9 = (1..=9).map(|i| 1.0 / f64::from(i)).sum::<f64>();
+    let q = p * 9.0 * h9;
+    assert!((fields[5].parse::<f64>().unwrap() / p - 1.0).abs() < 1e-12);
+    assert!((fields[6].parse::<f64>().unwrap() / q - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn local_test_rejects_a_high_rate_shared_with_nearby_flanks() {
+    let fragments = (0..5)
+        .flat_map(|bin| {
+            (0..100).map(move |i| {
+                fragment(
+                    format!("cell{i}"),
+                    300 + 100 * bin + 2 * (i % 50),
+                    302 + 100 * bin + 2 * (i % 50),
+                )
+            })
+        })
+        .collect();
+    let fixture = Fixture::new("chr1\t1000\nchr2\t9000\n", fragments);
+
+    let implicit = fixture.result("default.bed", &[]);
+    let explicit = fixture.result("fixed.bed", &["--method", "fixed-bin"]);
+    assert_eq!(implicit, explicit);
+    assert!(
+        implicit
+            .lines()
+            .any(|line| line.starts_with("chr1\t500\t600\tchr1:500-600\t200\t")),
+    );
+    // At 100 bp the center and both flanks have identical insertion rates.
+    // The 400 bp neighborhood alone would call the middle bin enriched.
+    let small_and_large = fixture.result(
+        "local.bed",
+        &["--method", "local", "--background-radius", "100,400"],
+    );
+    assert!(
+        !small_and_large
+            .lines()
+            .any(|line| line.split('\t').nth(3) == Some("chr1:500-600")),
+    );
+    let large_only = fixture.result(
+        "large.bed",
+        &["--method", "local", "--background-radius", "400"],
+    );
+    assert!(
+        large_only
+            .lines()
+            .any(|line| line.split('\t').nth(3) == Some("chr1:500-600")),
+    );
+}
+
+#[test]
+fn local_peak_inputs_fail_for_inapplicable_options_missing_barcodes_and_wrong_contigs() {
+    let fixture = Fixture::new("chr1\t1000\n", vec![fragment("known".into(), 90, 100)]);
+    fixture.write("cells.tsv", "absent\n");
+    fixture.write("mask.bed", "chr2\t10\t20\n");
+    for (args, message) in [
+        (&["--blacklist", "mask.bed"][..], "require --method local"),
+        (
+            &["--method", "local", "--blacklist", "mask.bed"][..],
+            "outside the supplied genome",
+        ),
+        (
+            &["--method", "local", "--barcodes", "cells.tsv"][..],
+            "absent from cache",
+        ),
+    ] {
+        let output = fixture.peaks("invalid.bed", args);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(message));
+        assert!(!fixture.path("invalid.bed").exists());
+    }
+}

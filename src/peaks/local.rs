@@ -1,0 +1,368 @@
+use std::collections::{BTreeMap, HashMap};
+
+use super::{
+    CalledPeak, MAX_EXACT_INTEGER, PeakOptions, binomial_bound, genomic_order, invalid,
+    validate_fragment, validate_options,
+};
+use crate::{
+    Error, Result,
+    cache::FragmentRef,
+    matrix::{Feature, contig_lengths},
+};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalPeak {
+    /// The prespecified bin used for inference. Counts and p- and q-values describe this bin.
+    pub test: CalledPeak,
+    /// Refined half-open interval within the unmasked segment containing the summit.
+    pub start: u64,
+    pub end: u64,
+    /// Zero-based base with the highest insertion count. Ties favor the leftmost base.
+    pub summit: u64,
+}
+
+#[derive(Default)]
+struct Mask {
+    ranges: Vec<(u64, u64)>,
+    prefix: Vec<u64>,
+}
+
+impl Mask {
+    fn finish(&mut self) {
+        self.ranges.sort_unstable();
+        let mut merged = Vec::<(u64, u64)>::with_capacity(self.ranges.len());
+        let mut prefix = vec![0];
+        for (start, end) in self.ranges.drain(..) {
+            match merged.last_mut() {
+                Some(last) if start <= last.1 => last.1 = last.1.max(end),
+                _ => merged.push((start, end)),
+            }
+        }
+        for &(start, end) in &merged {
+            prefix.push(prefix.last().copied().unwrap_or(0) + (end - start));
+        }
+        self.ranges = merged;
+        self.prefix = prefix;
+    }
+
+    fn masked_before(&self, pos: u64) -> u64 {
+        let index = self.ranges.partition_point(|&(_, end)| end <= pos);
+        let partial = self
+            .ranges
+            .get(index)
+            .map_or(0, |&(start, _)| pos.saturating_sub(start));
+        self.prefix.get(index).copied().unwrap_or(0) + partial
+    }
+
+    fn callable(&self, start: u64, end: u64) -> u64 {
+        end - start - (self.masked_before(end) - self.masked_before(start))
+    }
+
+    fn callable_bins(&self, length: u64, width: u64) -> u64 {
+        let bins = length.div_ceil(width);
+        let fully_masked: u64 = self
+            .ranges
+            .iter()
+            .map(|&(start, end)| {
+                let first = start.div_ceil(width);
+                let stop = if end == length { bins } else { end / width };
+                stop.saturating_sub(first)
+            })
+            .sum();
+        bins - fully_masked
+    }
+
+    fn callable_segment(&self, pos: u64, length: u64) -> Option<(u64, u64)> {
+        let i = self.ranges.partition_point(|&(_, end)| end <= pos);
+        let left = i.checked_sub(1).map_or(0, |i| self.ranges[i].1);
+        let right = self.ranges.get(i).map_or(length, |&(start, _)| start);
+        (pos < right).then_some((left, right))
+    }
+}
+
+struct CutIndex {
+    positions: Vec<u64>,
+    prefix: Vec<[u64; 2]>,
+}
+
+impl CutIndex {
+    fn new(cuts: BTreeMap<u64, [u64; 2]>) -> Self {
+        let mut positions = Vec::with_capacity(cuts.len());
+        let mut prefix = Vec::with_capacity(cuts.len() + 1);
+        let mut totals = [0, 0];
+        prefix.push(totals);
+        for (position, counts) in cuts {
+            positions.push(position);
+            for (total, count) in totals.iter_mut().zip(counts) {
+                *total += count;
+            }
+            prefix.push(totals);
+        }
+        Self { positions, prefix }
+    }
+
+    fn lower_bound(&self, point: u64) -> usize {
+        self.positions.partition_point(|&pos| pos < point)
+    }
+
+    fn counts(&self, first: usize, stop: usize) -> [u64; 2] {
+        [
+            self.prefix[stop][0] - self.prefix[first][0],
+            self.prefix[stop][1] - self.prefix[first][1],
+        ]
+    }
+}
+
+/// Test insertions against each scale of local flank, correcting across all
+/// bins with callable bases. The input must be grouped in lexical contig
+/// order, as in a KATAC cache. Coordinates within each contig may be unordered.
+pub fn call_local_peaks<'a>(
+    fragments: impl IntoIterator<Item = FragmentRef<'a>>,
+    genome_sizes: &[(String, u64)],
+    options: &PeakOptions,
+    excluded: &[Feature],
+    radii: &[u64],
+) -> Result<Vec<LocalPeak>> {
+    validate_options(options)?;
+    if radii.is_empty() || radii.contains(&0) {
+        return Err(invalid(
+            "local peak calling requires positive background radii",
+        ));
+    }
+    let lengths = contig_lengths(genome_sizes)?;
+    lengths
+        .values()
+        .try_fold(0_u64, |sum, length| sum.checked_add(*length))
+        .filter(|bases| (1..=MAX_EXACT_INTEGER).contains(bases))
+        .ok_or_else(|| invalid("peak calling requires a genome of 1 to 2^53 bases"))?;
+
+    let mut masks = HashMap::<&str, Mask>::new();
+    for feature in excluded {
+        if lengths
+            .get(feature.contig.as_str())
+            .is_none_or(|&length| feature.start >= feature.end || feature.end > length)
+        {
+            return Err(Error::Invalid(format!(
+                "peak mask is outside the supplied genome: {}:{}-{}",
+                feature.contig, feature.start, feature.end,
+            )));
+        }
+        masks
+            .entry(&feature.contig)
+            .or_default()
+            .ranges
+            .push((feature.start, feature.end));
+    }
+    masks.values_mut().for_each(Mask::finish);
+
+    let empty_mask = Mask::default();
+    let n_bins = lengths
+        .iter()
+        .map(|(&contig, &length)| {
+            masks
+                .get(contig)
+                .unwrap_or(&empty_mask)
+                .callable_bins(length, options.bin_size)
+        })
+        .sum::<u64>();
+    if n_bins == 0 {
+        return Err(invalid("peak masks leave no callable genome bases"));
+    }
+
+    let mut called = Vec::new();
+    let mut cuts = BTreeMap::<u64, [u64; 2]>::new();
+    let mut current = None;
+    let mut fragment_count = 0_u64;
+    for fragment in fragments {
+        let (contig, length) = validate_fragment(fragment, &lengths)?;
+        fragment_count += 1;
+        if fragment_count > MAX_EXACT_INTEGER {
+            return Err(invalid("peak calling supports at most 2^53 fragment rows"));
+        }
+        if let Some((name, len)) = current.filter(|&(name, _)| name != contig) {
+            if name > contig {
+                return Err(invalid("local peak calling requires lexical contig order"));
+            }
+            analyze_contig(
+                name,
+                len,
+                masks.get(name).unwrap_or(&empty_mask),
+                std::mem::take(&mut cuts),
+                options,
+                radii,
+                &mut called,
+            );
+        }
+        current = Some((contig, length));
+        let mask = masks.get(contig).unwrap_or(&empty_mask);
+        for (endpoint, position) in [fragment.start, fragment.end - 1].into_iter().enumerate() {
+            if mask.callable_segment(position, length).is_some() {
+                cuts.entry(position).or_default()[endpoint] += 1;
+            }
+        }
+    }
+    if let Some((contig, length)) = current {
+        analyze_contig(
+            contig,
+            length,
+            masks.get(contig).unwrap_or(&empty_mask),
+            cuts,
+            options,
+            radii,
+            &mut called,
+        );
+    }
+
+    called.sort_unstable_by(|left, right| {
+        left.test
+            .p_value
+            .total_cmp(&right.test.p_value)
+            .then_with(|| genomic_order(&left.test, &right.test))
+    });
+    let penalty = n_bins as f64 * harmonic_upper_bound(n_bins);
+    let mut best = 1.0_f64;
+    for (index, peak) in called.iter_mut().enumerate().rev() {
+        best = best.min(peak.test.p_value * (penalty / (index + 1) as f64));
+        peak.test.q_value = best;
+    }
+    called.retain(|peak| peak.test.q_value <= options.max_q_value);
+    called.sort_unstable_by(|left, right| genomic_order(&left.test, &right.test));
+    Ok(called)
+}
+
+fn analyze_contig(
+    contig: &str,
+    length: u64,
+    mask: &Mask,
+    cuts: BTreeMap<u64, [u64; 2]>,
+    options: &PeakOptions,
+    radii: &[u64],
+    called: &mut Vec<LocalPeak>,
+) {
+    let index = CutIndex::new(cuts);
+    let mut first = 0;
+    while first < index.positions.len() {
+        let start = index.positions[first] / options.bin_size * options.bin_size;
+        let end = start.saturating_add(options.bin_size).min(length);
+        let stop = index.lower_bound(end);
+        let counts = index.counts(first, stop);
+        let insertions = counts[0] + counts[1];
+        if insertions < options.min_insertions {
+            // Treat this test as having p = 1 while retaining it in the universe.
+            first = stop;
+            continue;
+        }
+        let callable = mask.callable(start, end);
+        let mut per_endpoint = [0.0_f64; 2];
+        let mut testable = true;
+        for &radius in radii {
+            let left = start.saturating_sub(radius);
+            let right = end.saturating_add(radius).min(length);
+            let exposure = mask.callable(left, right);
+            if exposure == callable {
+                testable = false;
+                break;
+            }
+            // Condition on the observed counts in this bin and its flanks together.
+            // Under a uniform local rate, an event in this area has probability
+            // callable_bases_in_bin / callable_bases_in_test_area of being in the bin.
+            let probability = callable as f64 / exposure as f64;
+            let totals = index.counts(index.lower_bound(left), index.lower_bound(right));
+            for endpoint in 0..2 {
+                per_endpoint[endpoint] = per_endpoint[endpoint].max(binomial_bound(
+                    totals[endpoint],
+                    counts[endpoint],
+                    probability,
+                ));
+            }
+        }
+
+        // Demand enrichment against every radius for the same endpoint class.
+        // Test the two classes with Bonferroni, allowing dependence between mates.
+        let p = (2.0 * per_endpoint[0].min(per_endpoint[1])).min(1.0);
+        // BY adjustments cannot be smaller than their raw p-values. Omitting
+        // these large values leaves all reportable adjusted values unchanged.
+        if testable && p <= options.max_q_value {
+            let summit_index = (first..stop)
+                .max_by_key(|&i| {
+                    let count = index.counts(i, i + 1);
+                    (count[0] + count[1], std::cmp::Reverse(i))
+                })
+                .expect("occupied bin");
+            let summit = index.positions[summit_index];
+            let (left, right) = mask
+                .callable_segment(summit, length)
+                .expect("indexed insertion is callable");
+            let refined_first = first.max(index.lower_bound(left));
+            let refined_stop = stop.min(index.lower_bound(right));
+            called.push(LocalPeak {
+                test: CalledPeak {
+                    contig: contig.to_owned(),
+                    start,
+                    end,
+                    insertions,
+                    p_value: p,
+                    q_value: 1.0,
+                },
+                start: index.positions[refined_first],
+                end: index.positions[refined_stop - 1] + 1,
+                summit,
+            });
+        }
+        first = stop;
+    }
+}
+
+// Sum a fixed-size prefix and bound the remaining terms by a decreasing integral.
+fn harmonic_upper_bound(n: u64) -> f64 {
+    let direct = n.min(4096);
+    let prefix: f64 = (1..=direct).map(|rank| 1.0 / rank as f64).sum();
+    if n == direct {
+        prefix
+    } else {
+        prefix + (n as f64 / direct as f64).ln()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mask_exposure_and_hypotheses_match_basewise_counts() {
+        for length in 1_u64..30 {
+            let mut mask = Mask {
+                ranges: vec![
+                    (0, length / 3),
+                    (length / 4, length / 2),
+                    (length - 1, length),
+                ],
+                ..Mask::default()
+            };
+            let callable: Vec<_> = (0..length)
+                .map(|base| !mask.ranges.iter().any(|&(s, e)| s <= base && base < e))
+                .collect();
+            mask.finish();
+            for start in 0..length {
+                for end in start..=length {
+                    assert_eq!(
+                        mask.callable(start, end),
+                        callable[start as usize..end as usize]
+                            .iter()
+                            .filter(|&&base| base)
+                            .count() as u64,
+                    );
+                }
+            }
+            for width in 1..=length + 1 {
+                assert_eq!(
+                    mask.callable_bins(length, width),
+                    callable
+                        .chunks(width as usize)
+                        .filter(|bin| bin.iter().any(|&base| base))
+                        .count() as u64,
+                );
+            }
+        }
+    }
+}

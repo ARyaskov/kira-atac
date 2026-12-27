@@ -1,12 +1,23 @@
-//! Native fixed-window insertion enrichment and sample-supported consensus.
+//! Insertion enrichment and sample-supported peak consensus.
 
-use std::collections::{BTreeMap, HashMap};
+mod local;
+
+pub use local::{LocalPeak, call_local_peaks};
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs::File,
+    io::{BufRead, Write},
+    path::{Path, PathBuf},
+};
+
+use clap::{Args, ValueEnum};
 
 use crate::{
     Error, Result,
-    cache::FragmentRef,
-    fragment::{CoordinateState, Fragment},
-    matrix::{Feature, contig_lengths, valid_label},
+    cache::{Cache, FragmentRef},
+    fragment::{CoordinateState, Fragment, buffered_input, valid_identifier},
+    matrix::{Feature, contig_lengths, read_bed, valid_label},
 };
 
 const MAX_EXACT_INTEGER: u64 = 1 << 53;
@@ -27,6 +38,142 @@ pub struct CalledPeak {
     pub insertions: u64,
     pub p_value: f64,
     pub q_value: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+pub enum PeakMethod {
+    #[default]
+    FixedBin,
+    Local,
+}
+
+#[derive(Args, Debug, Default)]
+pub struct PeakDesign {
+    /// Background model for insertion enrichment.
+    #[arg(long, value_enum, default_value = "fixed-bin")]
+    pub method: PeakMethod,
+    /// BED intervals to exclude from local tests.
+    #[arg(long)]
+    pub blacklist: Option<PathBuf>,
+    /// BED intervals with inadequate mappability to exclude from local tests.
+    #[arg(long)]
+    pub unmappable: Option<PathBuf>,
+    /// Flank widths on each side of a tested bin, in bases (local defaults: 5000,20000).
+    #[arg(long = "background-radius", value_delimiter = ',')]
+    pub background_radii: Vec<u64>,
+    /// One complete barcode per line for a single cell population or replicate.
+    #[arg(long)]
+    pub barcodes: Option<PathBuf>,
+}
+
+pub fn analyze(
+    cache: &Cache,
+    sizes: &[(String, u64)],
+    options: &PeakOptions,
+    design: &PeakDesign,
+    writer: &mut dyn Write,
+) -> Result<()> {
+    if options.coordinates != cache.metadata().coordinate_state {
+        return Err(invalid("peak coordinate state differs from the cache"));
+    }
+    if design.method == PeakMethod::FixedBin
+        && (design.blacklist.is_some()
+            || design.unmappable.is_some()
+            || !design.background_radii.is_empty())
+    {
+        return Err(invalid("masks and background radii require --method local"));
+    }
+
+    let barcodes = design
+        .barcodes
+        .as_deref()
+        .map(|path| read_peak_barcodes(cache, path))
+        .transpose()?;
+    let fragments = cache.fragments().filter(|fragment| {
+        barcodes
+            .as_ref()
+            .is_none_or(|keep| keep.contains(fragment.barcode))
+    });
+    match design.method {
+        PeakMethod::FixedBin => {
+            for peak in call_peaks_from(fragments, sizes, options)? {
+                writeln!(
+                    writer,
+                    "{}\t{}\t{}\t{}:{}-{}\t{}\t{}\t{}",
+                    peak.contig,
+                    peak.start,
+                    peak.end,
+                    peak.contig,
+                    peak.start,
+                    peak.end,
+                    peak.insertions,
+                    peak.p_value,
+                    peak.q_value,
+                )?;
+            }
+        }
+        PeakMethod::Local => {
+            let mut masks = Vec::new();
+            for path in [&design.blacklist, &design.unmappable]
+                .into_iter()
+                .flatten()
+            {
+                masks.extend(read_bed(buffered_input(File::open(path)?)?)?);
+            }
+            let radii = if design.background_radii.is_empty() {
+                &[5_000, 20_000]
+            } else {
+                design.background_radii.as_slice()
+            };
+            for peak in call_local_peaks(fragments, sizes, options, &masks, radii)? {
+                writeln!(
+                    writer,
+                    "{}\t{}\t{}\t{}:{}-{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    peak.test.contig,
+                    peak.start,
+                    peak.end,
+                    peak.test.contig,
+                    peak.test.start,
+                    peak.test.end,
+                    peak.test.insertions,
+                    peak.test.p_value,
+                    peak.test.q_value,
+                    peak.summit,
+                    peak.test.start,
+                    peak.test.end,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_peak_barcodes(cache: &Cache, path: &Path) -> Result<HashSet<String>> {
+    let mut barcodes = HashSet::new();
+    for (index, line) in buffered_input(File::open(path)?)?.lines().enumerate() {
+        let barcode = line?;
+        if !valid_identifier(&barcode) {
+            return Err(Error::Invalid(format!(
+                "invalid peak barcode at line {}",
+                index + 1,
+            )));
+        }
+        if cache.for_barcode(&barcode).len() == 0 {
+            return Err(Error::Invalid(format!(
+                "peak barcode is absent from cache: {barcode}"
+            )));
+        }
+        if !barcodes.insert(barcode) {
+            return Err(Error::Invalid(format!(
+                "duplicate peak barcode at line {}",
+                index + 1,
+            )));
+        }
+    }
+    if barcodes.is_empty() {
+        return Err(invalid("peak barcode list is empty"));
+    }
+    Ok(barcodes)
 }
 
 /// An occupied window with evidence of insertion enrichment against a uniform
@@ -58,21 +205,11 @@ pub fn call_peaks(
 
 /// Call fixed-width enriched windows directly from borrowed fragment records.
 pub fn call_peaks_from<'a>(
-    fragments: impl ExactSizeIterator<Item = FragmentRef<'a>>,
+    fragments: impl Iterator<Item = FragmentRef<'a>>,
     genome_sizes: &[(String, u64)],
     options: &PeakOptions,
 ) -> Result<Vec<CalledPeak>> {
-    if options.coordinates != CoordinateState::Tn5Adjusted {
-        return Err(invalid("peak calling requires Tn5-adjusted coordinates"));
-    }
-    if options.bin_size == 0
-        || options.min_insertions == 0
-        || !(0.0 < options.max_q_value && options.max_q_value <= 1.0)
-    {
-        return Err(invalid(
-            "invalid peak window, insertion threshold or q-value",
-        ));
-    }
+    validate_options(options)?;
     let lengths = contig_lengths(genome_sizes)?;
     let genome_bases = lengths
         .values()
@@ -83,30 +220,13 @@ pub fn call_peaks_from<'a>(
         .values()
         .map(|length| length.div_ceil(options.bin_size))
         .sum();
-    let fragment_count = u64::try_from(fragments.len())
-        .ok()
-        .filter(|count| *count <= MAX_EXACT_INTEGER)
-        .ok_or_else(|| invalid("peak calling supports at most 2^53 fragment rows"))?;
-
+    let mut fragment_count = 0_u64;
     let mut observed = HashMap::<(&str, u64), [u64; 2]>::new();
     for fragment in fragments {
-        if !valid_label(fragment.contig)
-            || !valid_label(fragment.barcode)
-            || fragment.support == 0
-            || fragment.start >= fragment.end
-        {
-            return Err(invalid("invalid fragment in peak caller input"));
-        }
-        let (contig, length) = lengths.get_key_value(fragment.contig).ok_or_else(|| {
-            Error::Invalid(format!(
-                "fragment contig is missing from genome sizes: {}",
-                fragment.contig
-            ))
-        })?;
-        if fragment.end > *length {
-            return Err(Error::Invalid(format!(
-                "fragment extends beyond contig {contig}"
-            )));
+        let (contig, _) = validate_fragment(fragment, &lengths)?;
+        fragment_count += 1;
+        if fragment_count > MAX_EXACT_INTEGER {
+            return Err(invalid("peak calling supports at most 2^53 fragment rows"));
         }
         for (endpoint, coordinate) in [fragment.start, fragment.end - 1].into_iter().enumerate() {
             let bin = coordinate / options.bin_size;
@@ -148,6 +268,46 @@ pub fn call_peaks_from<'a>(
     });
     candidates.sort_unstable_by(genomic_order);
     Ok(candidates)
+}
+
+fn validate_options(options: &PeakOptions) -> Result<()> {
+    if options.coordinates != CoordinateState::Tn5Adjusted {
+        return Err(invalid("peak calling requires Tn5-adjusted coordinates"));
+    }
+    if options.bin_size == 0
+        || options.min_insertions == 0
+        || !(0.0 < options.max_q_value && options.max_q_value <= 1.0)
+    {
+        return Err(invalid(
+            "invalid peak window, insertion threshold or q-value",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_fragment<'a>(
+    fragment: FragmentRef<'_>,
+    lengths: &HashMap<&'a str, u64>,
+) -> Result<(&'a str, u64)> {
+    if !valid_label(fragment.contig)
+        || !valid_label(fragment.barcode)
+        || fragment.support == 0
+        || fragment.start >= fragment.end
+    {
+        return Err(invalid("invalid fragment in peak caller input"));
+    }
+    let (&contig, &length) = lengths.get_key_value(fragment.contig).ok_or_else(|| {
+        Error::Invalid(format!(
+            "fragment contig is missing from genome sizes: {}",
+            fragment.contig
+        ))
+    })?;
+    if fragment.end > length {
+        return Err(Error::Invalid(format!(
+            "fragment extends beyond contig {contig}"
+        )));
+    }
+    Ok((contig, length))
 }
 
 fn genomic_order(left: &CalledPeak, right: &CalledPeak) -> std::cmp::Ordering {

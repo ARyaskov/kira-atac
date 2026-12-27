@@ -1,0 +1,78 @@
+# Peak calling
+
+`call-peaks` operates on Tn5-adjusted fragment rows. Each row supplies one
+insertion at its start and one at its last represented base. Read support is
+separate from the count of insertions. Deduplicate inputs when rows are
+intended to represent distinct molecules. Use a genome size dictionary and
+mask files from the fragment reference.
+
+## Methods
+
+- `--method fixed-bin` is the default. It tests the fixed windows against a
+  uniform genome-wide null with a Benjamini–Hochberg adjustment. Its seven
+  output columns and default behavior retain the original contract.
+- `--method local` tests the same fixed grid with local backgrounds. Supply
+  `--blacklist` and `--unmappable` as BED files of excluded intervals. Both
+  insertion counts and lengths exclude the union of these intervals.
+  `--background-radius 5000,20000` is the default series of flank widths on
+  each side of a bin. Widths are clipped at the contig boundaries and can
+  also be specified explicitly. The tested bins depend only on the
+  reference, masks and bin width.
+
+For each scale and endpoint class, the test conditions on the count in the
+bin and its two flanks together. Under a null of no enrichment and equal
+baseline rate per callable base, the bin count is bounded by a binomial
+with probability equal to the callable bin width divided by the combined
+callable width. The implementation uses the conservative one-sided
+Chernoff bound for this binomial tail. It requires enrichment at every
+scale for a given endpoint class by taking the largest tail bound.
+Bonferroni combines the two endpoint classes and permits dependence
+between endpoints of one fragment. Empty bins, bins below
+`--min-insertions` and bins with zero callable bases in a required flank
+pair contribute a p-value of one to the multiplicity calculation. Fully
+masked bins have zero exposure and are outside the tested universe.
+
+The local method applies the [Benjamini–Yekutieli adjustment](https://doi.org/10.1214/aos/1013699998)
+across every bin with callable bases. This controls the false discovery rate
+under arbitrary dependence among valid individual p-values. The harmonic
+factor uses the exact finite sum through 4096 terms and a conservative
+integral bound for the remaining terms. Dependence between fragment rows,
+transposase sequence preferences, and differences in regional mappability
+within the callable bases can invalidate the binomial model. The mask
+addresses known inaccessible positions supplied by the caller. Establish
+biological reproducibility with independent samples and compare local calls
+with matched references before drawing biological conclusions.
+
+## Output and independent samples
+
+Local output is headerless. It uses BED4 followed by the insertion count,
+p-value, q-value, zero-based summit, tested start, and tested end. The summit
+is the most occupied callable base within the tested bin, with ties favoring
+the leftmost base. The first three columns span the observed cut sites in
+the contiguous callable segment containing the summit. The name records the
+tested bin as `contig:start-end`. The insertion count and statistics apply
+to the full callable part of the tested bin. The refined boundaries and
+summit are descriptive.
+
+Run one call per biological replicate and selected cell population.
+`--barcodes` accepts one full cache barcode per line and rejects missing or
+repeated IDs. Keep an explicit sample label on each result. For overlapping
+reproducible peaks, pass independently called BED outputs to
+`consensus-peaks` with a separate sample key for each biological replicate.
+That operation counts distinct samples by genomic overlap.
+
+```sh
+kira-atac call-peaks --input donor-a.katac --sizes genome.sizes \
+  --method local --blacklist blacklist.bed --unmappable unmappable.bed \
+  --barcodes donor-a-b-cells.tsv --out donor-a.bed
+kira-atac call-peaks --input donor-b.katac --sizes genome.sizes \
+  --method local --blacklist blacklist.bed --unmappable unmappable.bed \
+  --barcodes donor-b-b-cells.tsv --out donor-b.bed
+kira-atac consensus-peaks --input donor-a=donor-a.bed --input donor-b=donor-b.bed \
+  --min-samples 2 --out b-cell-consensus.bed
+```
+
+The regression fixtures compare a masked bin with an exact binomial tail
+and a finite multiple-testing formula. They also include a raised regional
+background where a nearby flank identifies the lack of local enrichment
+that a wider neighborhood misses.
