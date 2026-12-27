@@ -8,13 +8,17 @@ use std::{
 use clap::Args;
 
 use super::{
-    MotifEnrichment, MotifOccurrence, adjust_bh, validate_occurrences, validated_universe,
+    MotifEnrichment, MotifOccurrence, adjust_bh, motif_ids, validate_occurrences,
+    validated_universe,
 };
 use crate::{Error, Result, fragment::buffered_input, resampling::PermutationRng};
 
 /// Coarsened exact matching options for the motif test.
 #[derive(Args, Debug, Default)]
 pub struct Matching {
+    /// Declared panel containing one motif ID per line.
+    #[arg(long)]
+    pub motif_universe: Option<PathBuf>,
     /// Peak TSV containing GC, width, baseline accessibility, mappability and promoter status.
     #[arg(long)]
     pub peak_covariates: Option<PathBuf>,
@@ -307,9 +311,23 @@ pub fn analyze(
     occurrences: &[MotifOccurrence],
     options: &Matching,
 ) -> Result<MotifAnalysis> {
+    let motif_universe = options
+        .motif_universe
+        .as_deref()
+        .map(|path| -> Result<Vec<String>> {
+            Ok(buffered_input(File::open(path)?)?
+                .lines()
+                .collect::<std::io::Result<_>>()?)
+        })
+        .transpose()?;
     let Some(path) = &options.peak_covariates else {
         return Ok(MotifAnalysis {
-            results: super::motif_enrichment(background, selected, occurrences)?,
+            results: super::motif_enrichment_in_universe(
+                background,
+                selected,
+                occurrences,
+                motif_universe.as_deref(),
+            )?,
             balance: None,
         });
     };
@@ -377,9 +395,7 @@ pub fn analyze(
         .enumerate()
         .map(|(index, &id)| (id, index))
         .collect();
-    let mut motifs: Vec<_> = occurrences.iter().map(|x| x.motif_id.as_str()).collect();
-    motifs.sort_unstable();
-    motifs.dedup();
+    let motifs = motif_ids(occurrences, motif_universe.as_deref())?;
     let motif_ids: HashMap<_, _> = motifs
         .iter()
         .enumerate()

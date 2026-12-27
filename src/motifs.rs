@@ -40,12 +40,27 @@ pub fn motif_enrichment(
     selected_peaks: &[String],
     occurrences: &[MotifOccurrence],
 ) -> Result<Vec<MotifEnrichment>> {
+    motif_enrichment_in_universe(background_peaks, selected_peaks, occurrences, None)
+}
+
+/// Test every motif in an explicitly declared panel, including zero-hit motifs.
+pub fn motif_enrichment_in_universe(
+    background_peaks: &[String],
+    selected_peaks: &[String],
+    occurrences: &[MotifOccurrence],
+    motif_universe: Option<&[String]>,
+) -> Result<Vec<MotifEnrichment>> {
     let (background, selected) = validated_universe(background_peaks, selected_peaks)?;
     validate_occurrences(&background, occurrences)?;
-    let mut counts = HashMap::<&str, (usize, usize)>::new();
+    let mut counts: HashMap<_, _> = motif_ids(occurrences, motif_universe)?
+        .into_iter()
+        .map(|id| (id, (0, 0)))
+        .collect();
     for occurrence in occurrences {
         let peak = occurrence.peak_id.as_str();
-        let (background_hits, selected_hits) = counts.entry(&occurrence.motif_id).or_default();
+        let (background_hits, selected_hits) = counts
+            .get_mut(occurrence.motif_id.as_str())
+            .expect("motif belongs to the validated universe");
         *background_hits += 1;
         *selected_hits += usize::from(selected.contains(peak));
     }
@@ -91,6 +106,39 @@ fn validated_universe<'a>(
     }
 
     Ok((background, selected))
+}
+
+fn motif_ids<'a>(
+    occurrences: &'a [MotifOccurrence],
+    universe: Option<&'a [String]>,
+) -> Result<Vec<&'a str>> {
+    let mut ids = if let Some(panel) = universe {
+        if panel.is_empty() {
+            return Err(Error::Invalid("motif panel is empty".into()));
+        }
+        let mut ids = HashSet::new();
+        for id in panel {
+            if !valid_label(id) || !ids.insert(id.as_str()) {
+                return Err(Error::Invalid(format!(
+                    "invalid or duplicate motif panel ID: {id}"
+                )));
+            }
+        }
+        for occurrence in occurrences {
+            if !ids.contains(occurrence.motif_id.as_str()) {
+                return Err(Error::Invalid(format!(
+                    "occurrence motif is outside the panel: {}",
+                    occurrence.motif_id
+                )));
+            }
+        }
+        ids.into_iter().collect::<Vec<_>>()
+    } else {
+        occurrences.iter().map(|x| x.motif_id.as_str()).collect()
+    };
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
 }
 
 fn validate_occurrences(background: &HashSet<&str>, occurrences: &[MotifOccurrence]) -> Result<()> {

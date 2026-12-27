@@ -219,3 +219,43 @@ fn permutations_preserve_each_stratums_selected_count() -> Result<()> {
     assert!((estimate - 0.01).abs() < 0.002);
     Ok(())
 }
+
+#[test]
+fn declared_motif_panel_counts_zero_hit_hypotheses_in_both_tests() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path();
+    example(path, false)?;
+    fs::write(
+        path.join("occurrences"),
+        "peak_id\tmotif_id\npeak-00\tx\npeak-01\tx\npeak-02\tx\npeak-03\tx\n",
+    )?;
+    fs::write(path.join("panel"), "x\ny\nz\n")?;
+    for (mode, extra) in [
+        ("classic", &[][..]),
+        (
+            "matched",
+            &["--peak-covariates", "covariates", "--permutations", "19999"][..],
+        ),
+    ] {
+        run(
+            path,
+            mode,
+            &[extra, &["--motif-universe", "panel"]].concat(),
+            true,
+        )?;
+        let result = fs::read_to_string(path.join(mode))?;
+        let rows = rows(&result);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(&rows["y"][2..], ["0", "0", "1", "1"]);
+        assert_eq!(&rows["z"][2..], ["0", "0", "1", "1"]);
+        let p = rows["x"][4].parse::<f64>().unwrap();
+        let q = rows["x"][5].parse::<f64>().unwrap();
+        assert!(p < 0.03 && (q - 3.0 * p).abs() < 1e-14);
+    }
+    fs::write(path.join("panel"), "clear\n")?;
+    assert!(
+        run(path, "outside", &["--motif-universe", "panel"], false)?.contains("outside the panel")
+    );
+    assert!(!path.join("outside").exists());
+    Ok(())
+}

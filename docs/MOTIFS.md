@@ -41,6 +41,12 @@ including motifs absent from the matched universe. The result retains the
 original columns. Background counts refer to the matched universe in this
 mode.
 
+Use `--motif-universe motif_ids.txt` with either test to declare a panel
+before scanning peaks. Supply one unique identifier per line. Motifs with
+no occurrences are reported with p = 1 and count toward the BH family.
+The CLI rejects occurrence IDs outside the declared panel. Without a panel,
+the family comes from the occurrence table.
+
 The balance report gives covariate means in the selection, in all original
 controls and in the matched controls. Matched controls are weighted by the
 selected fraction assigned to their stratum, divided by the available
