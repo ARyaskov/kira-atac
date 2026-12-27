@@ -1309,16 +1309,16 @@ fn run(command: Command) -> Result<()> {
                 CoverageKind::Fragment => CoverageMode::Fragment,
                 CoverageKind::Insertion => CoverageMode::Insertion,
             };
-            let segments = coverage::build(
-                cache.fragments(),
-                CoverageOptions {
-                    mode,
-                    coordinates: cache.metadata().coordinate_state,
-                    weight_by_support,
-                },
-            )?;
             output(&files.output, |writer| {
-                coverage::write_bedgraph(&segments, writer)
+                coverage::write_cache(
+                    &cache,
+                    CoverageOptions {
+                        mode,
+                        coordinates: cache.metadata().coordinate_state,
+                        weight_by_support,
+                    },
+                    writer,
+                )
             })?;
         }
         Command::UnifyPeaks { files, max_gap } => {

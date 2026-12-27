@@ -120,6 +120,80 @@ pub fn build<'a>(
     Ok(output)
 }
 
+/// Emit a cache track as soon as the next sorted start rules out further events.
+pub fn write_cache(
+    cache: &crate::cache::Cache,
+    options: CoverageOptions,
+    writer: impl Write,
+) -> Result<()> {
+    if options.coordinates != cache.metadata().coordinate_state {
+        return Err(Error::Invalid(
+            "coverage coordinates disagree with cache".into(),
+        ));
+    }
+    sweep(cache.fragments(), options, writer)
+}
+
+fn sweep<'a>(
+    fragments: impl Iterator<Item = FragmentRef<'a>>,
+    options: CoverageOptions,
+    mut writer: impl Write,
+) -> Result<()> {
+    if options.mode == CoverageMode::Insertion
+        && options.coordinates != CoordinateState::Tn5Adjusted
+    {
+        return Err(Error::Invalid(
+            "insertion coverage requires Tn5-adjusted coordinates".into(),
+        ));
+    }
+    let mut rows = fragments.peekable();
+    while let Some(first) = rows.peek() {
+        let contig = first.contig;
+        let mut events = BTreeMap::<u64, Event>::new();
+        let (mut start, mut depth) = (0, 0u64);
+        loop {
+            let next = rows.peek().filter(|f| f.contig == contig);
+            if let Some(f) = next
+                && events
+                    .first_key_value()
+                    .is_none_or(|(&pos, _)| pos >= f.start)
+            {
+                let w = if options.weight_by_support {
+                    f.support
+                } else {
+                    1
+                };
+                match options.mode {
+                    CoverageMode::Fragment => add_range(&mut events, f.start, f.end, w)?,
+                    CoverageMode::Insertion => {
+                        add_range(&mut events, f.start, f.start + 1, w)?;
+                        add_range(&mut events, f.end - 1, f.end, w)?;
+                    }
+                }
+                rows.next();
+                continue;
+            }
+            let Some((end, e)) = events.pop_first() else {
+                break;
+            };
+            let new = add_depth(
+                depth
+                    .checked_sub(e.ends)
+                    .ok_or_else(|| Error::Invalid("invalid closing coverage event".into()))?,
+                e.starts,
+            )?;
+            if new != depth {
+                if depth > 0 {
+                    writeln!(writer, "{contig}\t{start}\t{end}\t{depth}")?;
+                }
+                (start, depth) = (end, new);
+            }
+        }
+    }
+    writer.flush()?;
+    Ok(())
+}
+
 /// Write a positive-depth bedGraph track without display metadata or a header.
 pub fn write_bedgraph(segments: &[CoverageSegment<'_>], mut writer: impl Write) -> Result<()> {
     let mut previous: Option<(&str, u64)> = None;
@@ -190,6 +264,30 @@ mod tests {
             barcode: "A-1",
             support,
             strand: None,
+        }
+    }
+
+    #[test]
+    fn sweep_matches_nested_and_touching_tracks() {
+        let rows = [
+            fragment("a", 0, 10, 2),
+            fragment("a", 0, 1, 3),
+            fragment("a", 1, 5, 3),
+            fragment("a", 4, 5, 1),
+            fragment("b", 0, 1, 2),
+        ];
+        for mode in [CoverageMode::Fragment, CoverageMode::Insertion] {
+            for weight_by_support in [true, false] {
+                let opts = CoverageOptions {
+                    mode,
+                    weight_by_support,
+                    coordinates: CoordinateState::Tn5Adjusted,
+                };
+                let (mut expected, mut actual) = (Vec::new(), Vec::new());
+                write_bedgraph(&build(rows, opts).unwrap(), &mut expected).unwrap();
+                sweep(rows.into_iter(), opts, &mut actual).unwrap();
+                assert_eq!(actual, expected);
+            }
         }
     }
 
