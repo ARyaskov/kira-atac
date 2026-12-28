@@ -19,8 +19,9 @@ def package_version():
     ))
     version = next(package["version"] for package in metadata["packages"]
                    if package["name"] == "kira-atac")
-    if os.environ.get("GITHUB_REF_TYPE") == "tag" and os.environ["GITHUB_REF_NAME"] != f"v{version}":
-        raise SystemExit(f"The Git tag must match v{version}")
+    if os.environ.get("GITHUB_REF_TYPE") == "tag":
+        if os.environ["GITHUB_REF_NAME"] not in (version, f"v{version}"):
+            raise SystemExit(f"The Git tag must match {version} or v{version}")
     return version
 
 

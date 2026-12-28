@@ -21,39 +21,41 @@ cargo publish --dry-run --locked --registry crates-io -p kira-atac
 
 Stop if the working tree is dirty, the archive includes unexpected files
 or verification fails. Push the commit to `main` and wait for CI to pass.
-For a rehearsal without publishing, run **Release** on `main` in GitHub Actions.
 
-## Tagged releases
+## Publish to crates.io
 
-Create a tag matching the committed version. For example, for version
-`0.1.1`, run the following from the verified commit.
+Push one stable version tag matching `Cargo.toml`. Both `v0.1.1` and `0.1.1`
+identify the same crate version. Run the following from the verified commit.
 
 ~~~sh
 git tag -a v0.1.1 -m "Release kira-atac 0.1.1"
 git push origin refs/tags/v0.1.1
 ~~~
 
-Never move an existing release tag. Both tag pushes and manual runs on
-a tag can publish when `ENABLE_RELEASE_PUBLISH` is `true`.
+[Publish to crates.io](../.github/workflows/publish.yml) runs on tag
+pushes and published GitHub releases. To retry an existing tag, run
+the workflow from `main` and enter the tag, or use the GitHub CLI.
 
-The release event, checked-out commit and tag must agree. The commit must
-be reachable from `origin/main`. The release runs the same six-platform
-matrix as CI, RustSec, cargo-deny, Cargo packaging, a dry run for new
-versions and a CycloneDX inventory. The native archives use default
-features. The SBOM covers all targets and features.
+~~~sh
+gh workflow run publish.yml --ref main -f tag=v0.1.1
+~~~
 
-Only the publishing job has `id-token: write`. After approval it rechecks
-the tag, ancestry and registry. For a new version it obtains a temporary
-[OIDC token](https://github.com/rust-lang/crates-io-auth-action) and uses
-`--no-verify` because the unprivileged job already verified the package.
-The GitHub Release job checks six binary archives and the SBOM against
-their SHA-256 files. It leaves existing releases unchanged.
+The workflow checks the tag against the package version and skips any
+version already in the crates.io index, including yanked versions. It
+runs CI and dependency checks on the exact tagged commit. The publishing
+job serializes uploads by version and checks the registry again before
+requesting a short-lived OIDC token in the `crates-io` environment.
+Never move a published tag or reuse a published version.
 
-For an already published version, the workflow compares the complete
-local Cargo archive with the crates.io index checksum. An exact match
-allows a retry without a second upload or token. This also works when
-Cargo omits VCS metadata in SHA-256 Git repositories. A yanked version,
-a checksum mismatch, an unavailable registry or a moved tag blocks the
-release. If only GitHub asset publication failed, retry that job on the
-original run. Inspect any incomplete existing release before uploading
-missing files manually.
+## GitHub release assets
+
+[Release](../.github/workflows/release.yml) runs independently on a tag
+push. It tests and packages native Linux, macOS and Windows binaries for
+x86_64 and ARM64, checks dependencies, and verifies SHA-256 checksums for
+the six archives and CycloneDX SBOM. The binaries use default features.
+The SBOM covers all targets and features.
+
+Run **Release** on `main` to rehearse the build without publishing.
+For missing assets, inspect the original run and retry the failed job.
+Existing GitHub releases are left unchanged. Retrying `publish.yml` only
+affects crates.io.

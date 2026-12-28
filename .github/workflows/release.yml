@@ -3,7 +3,7 @@ name: Release
 on:
   workflow_dispatch:
   push:
-    tags: ['v*']
+    tags: ['v[0-9]*.[0-9]*.[0-9]*', '[0-9]*.[0-9]*.[0-9]*']
 
 permissions:
   contents: read
@@ -19,26 +19,38 @@ jobs:
       (github.event_name == 'workflow_dispatch' || !github.event.deleted)
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    outputs:
-      status: ${{ steps.status.outputs.status }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - run: python3 -B scripts/package_release.py
-      - id: status
-        run: python3 -B .github/scripts/release_status.py
 
   build:
     needs: prepare
-    uses: ./.github/workflows/ci.yml
-    with:
-      package-binaries: true
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo test --workspace --release --locked
+      - run: cargo build --workspace --release --locked
+      - run: python -B scripts/package_release.py --native
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kira-atac-${{ matrix.os }}
+          path: dist/
+          if-no-files-found: error
 
   security:
     needs: prepare
     uses: ./.github/workflows/security.yml
+    with:
+      revision: ${{ github.sha }}
 
   verify:
     needs: prepare
@@ -48,8 +60,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - if: needs.prepare.outputs.status != 'published'
-        run: cargo publish --dry-run --locked --registry crates-io --package kira-atac
       - run: cargo install cargo-cyclonedx --version 0.5.10 --locked
       - name: Generate a CycloneDX inventory for all platforms and features
         run: |
@@ -64,38 +74,9 @@ jobs:
             kira-atac-sbom.sha256
           if-no-files-found: error
 
-  publish-crate:
-    if: github.ref_type == 'tag' && vars.ENABLE_RELEASE_PUBLISH == 'true'
-    needs: [prepare, build, security, verify]
-    environment: release
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Recheck tag, main ancestry and published checksum after approval
-        id: check
-        run: python3 -B .github/scripts/release_status.py
-      - name: Reject inconsistent registry responses
-        if: steps.check.outputs.status == 'available' && needs.prepare.outputs.status != 'available'
-        run: exit 1
-      - name: Exchange GitHub OIDC for a short-lived crates.io token
-        if: steps.check.outputs.status == 'available'
-        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
-        id: auth
-      - name: Publish the verified commit without rerunning build scripts with credentials
-        if: steps.check.outputs.status == 'available'
-        run: cargo publish --locked --registry crates-io --package kira-atac --no-verify
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-
   publish-release:
-    needs: publish-crate
+    if: github.ref_type == 'tag'
+    needs: [build, security, verify]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
