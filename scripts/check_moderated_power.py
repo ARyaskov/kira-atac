@@ -67,7 +67,7 @@ cat(paste(as.character(getRversion()), as.character(packageVersion("edgeR")),
 """
 
 
-def panel(root, pairs, scenario, replicate):
+def panel(root, pairs, scenario, replicate, *, sparse_effects=False):
     rng = np.random.default_rng([890647, pairs, SCENARIOS.index(scenario), replicate])
     treated = np.repeat([0, 1], pairs)
     donor = np.tile(np.arange(pairs), 2)
@@ -78,8 +78,9 @@ def panel(root, pairs, scenario, replicate):
     donor_factor = rng.lognormal(0, 0.45, size=(pairs, PEAKS))
     effects = np.zeros(PEAKS)
     if scenario.endswith("mixed"):
-        effects[::4] = -1.25
-        effects[2::4] = 1.25
+        stride = 32 if sparse_effects else 4
+        effects[::stride] = -1.25
+        effects[stride // 2::stride] = 1.25
     means = (exposure[:, None] * rates * donor_factor[donor] *
              np.exp2(treated[:, None] * effects))
     counts = rng.poisson(rng.gamma(1 / dispersion, means * dispersion))

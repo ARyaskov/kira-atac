@@ -65,6 +65,8 @@ For exploratory recovery, see the [peak-count split and its measured error trade
 The default filter retains observed barcodes by QC thresholds.
 For a prespecified rule trained on another library, see
 [barcode calibration and low-depth sensitivity](docs/FROZEN_CELL_CALIBRATION.md).
+See the [PHAGE-ATAC transfer check](docs/DROPLET_OCCUPANCY_VALIDATION.md)
+for independent protein evidence and limitations at low depth.
 For plate assays with physical empty wells, use
 [`call-wells`](docs/INDEPENDENT_ATAC_LABELS.md) with matching depth units. Use
 `call-peaks --method local` with masks for [local enrichment](docs/PEAKS.md).
@@ -76,6 +78,8 @@ Check control coverage before interpreting an empty call set. The
 external labels and `call-peaks --method local --adjusted-fragments`.
 [Stratified background bounds](docs/LOCAL_PEAK_BACKGROUND.md) are optional.
 Their conservative adjustment returned no peaks on the 10x v1.1 test library.
+The [external DNase comparison](docs/EXTERNAL_PEAK_RECOVERY.md) measures
+how many independently identified accessible sites each policy recovers.
 
 Use `lsi --counts --input peak_matrix --components 20 --out lsi` to avoid
 materializing normalized entries. The command fails on nonconvergence
@@ -157,6 +161,11 @@ For a two-sided design, review the experimental
 [donor influence check](docs/DONOR_GUARD_VALIDATION.md).
 At eight pairs the guarded mode made discoveries in 9 of 64 clean
 global-null simulations at nominal 5% FDR. Keep moderation exploratory.
+With independent negative-control cohorts, use [cohort calibration](docs/COHORT_CALIBRATION.md)
+via `--nb-null-summary` and `--nb-null-reference`. This optional step
+limits complete-null errors under exchangeability. Check the
+[power and false discovery results](docs/COHORT_POWER.md) before use.
+Sparse effects at four pairs remain difficult to detect.
 
 ```sh
 kira-atac merge-matrices --input donor-a=matrix-a --input donor-b=matrix-b \
