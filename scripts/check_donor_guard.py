@@ -115,7 +115,9 @@ def run(binary, root, pairs, scenario, replicate):
                                           capture_output=True).stdout)
                 for extra in ((), ("--nb-donor-guard",))]
     flags, profile_tests = verify_candidate(
-        *outcomes, family, pairs, samples, replicate == 0 and scenario == "outlier-mixed"
+        *outcomes, family, pairs, samples, scenario == "outlier-mixed" and (replicate == 0 or
+            (pairs, replicate) in {(4, 2), (16, 1), (16, 2), (16, 6)})
+        or (pairs, scenario, replicate) == (16, "outlier-null", 2)
     )
     output = {}
     for method, rows in zip(("moderated_ql", "donor_guard"), outcomes, strict=True):

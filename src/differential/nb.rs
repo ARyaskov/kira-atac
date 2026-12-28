@@ -497,6 +497,72 @@ fn donor_sensitive(
     dispersion: f64,
     effect: f64,
 ) -> bool {
+    if design.null[0].len() == pairs.len()
+        && let Some(sensitive) = profile_sensitive(design, response, pairs, dispersion, effect)
+    {
+        return sensitive;
+    }
+    refit_sensitive(design, response, pairs, dispersion, effect)
+}
+
+// With only donor intercepts the profile score decreases in the log rate
+// ratio. At half the full effect each donor contributes one independent
+// term. The least favorable omission removes the largest signed term.
+fn profile_sensitive(
+    design: &ModelDesign,
+    response: &[f64],
+    pairs: &[[usize; 2]],
+    dispersion: f64,
+    effect: f64,
+) -> Option<bool> {
+    if effect == 0.0 {
+        return Some(true);
+    }
+    let mut positive = [0, 0];
+    let mut sum = 0.0;
+    let mut largest = f64::NEG_INFINITY;
+    let mut magnitude = 0.0;
+    for &[a, b] in pairs {
+        let (x, y) = (response[a], response[b]);
+        if x + y == 0.0 {
+            continue;
+        }
+        positive[0] += usize::from(x > 0.0);
+        positive[1] += usize::from(y > 0.0);
+        let r =
+            (design.offsets[b] - design.offsets[a] + effect * std::f64::consts::LN_2 / 2.0).exp();
+        let linear = 1.0 + r - dispersion * (x * r + y);
+        let quadratic = 2.0 * dispersion * r;
+        let root = linear.hypot(2.0 * (quadratic * (x + y)).sqrt());
+        let u = if linear >= 0.0 {
+            2.0 * (x + y) / (root + linear)
+        } else {
+            (root - linear) / (2.0 * quadratic)
+        };
+        let mu = r * u;
+        if !mu.is_finite() || mu <= 0.0 {
+            return None;
+        }
+        let score = effect.signum() * (y - mu) / (1.0 + dispersion * mu);
+        sum += score;
+        largest = largest.max(score);
+        magnitude += (y + mu) / (1.0 + dispersion * mu);
+    }
+    if positive.contains(&1) || positive.contains(&0) {
+        return Some(true);
+    }
+    let margin = sum - largest;
+    // Fall back to explicit fits near numerical ties.
+    (margin.abs() > 1e-8 * (1.0 + magnitude)).then_some(margin < 0.0)
+}
+
+fn refit_sensitive(
+    design: &ModelDesign,
+    response: &mut [f64],
+    pairs: &[[usize; 2]],
+    dispersion: f64,
+    effect: f64,
+) -> bool {
     for &[a, b] in pairs {
         let saved = (response[a], response[b]);
         if saved == (0.0, 0.0) {
@@ -847,6 +913,19 @@ mod tests {
             let original = y;
             assert_eq!(donor_sensitive(&design, &mut y, &pairs, 0.1, 1.0), expected);
             assert_eq!(original, y);
+        }
+        let mut offset_design = design;
+        offset_design.offsets = (1..=8).map(|x| (x as f64).ln()).collect();
+        for mut y in [
+            [0., 9., 3., 7., 0., 12., 2., 6.],
+            [1., 4., 3., 1., 15., 20., 25., 23.],
+            [3., 0., 2., 8., 0., 0., 0., 8.],
+        ] {
+            for effect in [-1.2, 0.4, 2.5] {
+                let fast = profile_sensitive(&offset_design, &y, &pairs, 0.2, effect);
+                let slow = refit_sensitive(&offset_design, &mut y, &pairs, 0.2, effect);
+                assert_eq!(fast, Some(slow));
+            }
         }
     }
 }

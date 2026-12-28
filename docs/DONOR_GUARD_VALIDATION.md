@@ -23,8 +23,9 @@ at each selected null peak. The generator introduces changes of both
 signs in mixed cohorts and uses the same exposure offsets in both runs.
 
 An independent check computes the paired NB treatment coefficient
-by solving the profile score with SciPy on one contaminated mixed
-cohort per donor count. For a donor with observed control and treated
+by solving the profile score with SciPy on the first contaminated mixed
+cohort per donor count and five additional cohorts covering the six
+changed decisions. For a donor with observed control and treated
 counts x and y, NB2 dispersion alpha, and treated to control expected
 rate ratio r including the offset ratio, the fitted control mean u
 is the positive solution of
@@ -32,6 +33,17 @@ is the positive solution of
 ```text
 2 alpha r u^2 + [1 + r - alpha (x r + y)] u - (x + y) = 0.
 ```
+
+For donor-only designs KIRA evaluates this same profile score at
+half the fitted log effect. After multiplying by the original sign,
+the score must be positive after each omission. Concavity makes this
+equivalent to comparing the omitted estimate to half the original
+effect. Subtract the largest signed contribution from the total to
+check all omissions in linear time. Boundary cases with an all-zero
+condition fail. Numerical ties and additional nuisance effects use
+explicit fits. In a replay of the 96 cohorts, six decisions changed
+from sensitive to stable. Independent root solving confirmed all six,
+including two true increases in the 16-pair contaminated panel.
 
 The scalar root finder then solves the treatment score with the
 profiled control and treated means, for the full fit and for each
@@ -46,7 +58,7 @@ python3 -B scripts/check_donor_guard.py target/debug/kira-atac
 
 ## Results
 
-All 572 independent profile decisions agreed with the guarded command.
+All 1,527 independent profile decisions agreed with the guarded command.
 Across the full panel, the available 18,315 tests preserved their
 original effect and scale estimates. All guarded q-values agreed with
 the independent full-family BH calculation.
@@ -56,7 +68,7 @@ the independent full-family BH calculation.
 | Clean, moderated | 981 (42.58%) | 18 | 0 | 2.34% |
 | Clean, donor guard | 965 (41.88%) | 15 | 0 | 2.20% |
 | Contaminated, moderated | 859 (37.28%) | 24 | 15 | 3.19% |
-| Contaminated, donor guard | 853 (37.02%) | 19 | 10 | 1.38% |
+| Contaminated, donor guard | 855 (37.11%) | 19 | 10 | 1.38% |
 
 There was one wrong-sign discovery on a true effect in the clean
 mixed cohorts under both policies. In 24 clean global-null cohorts,
@@ -68,7 +80,7 @@ gap. The reduction in false discoveries comes with a modest power
 cost on this panel. These measurements describe a specified assay
 contamination model and donor influence rule.
 
-## Independent global-null panel
+## Historical global-null panel before profile scoring
 
 ~~~sh
 python3 -B scripts/check_donor_guard.py target/debug/kira-atac \
