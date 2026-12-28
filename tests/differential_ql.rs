@@ -269,7 +269,7 @@ fn moderated_two_sided_test_retains_the_family_and_is_symmetric() {
             writeln!(matrix, "{} {} {k}", i + 1, j + 1).unwrap();
         }
     }
-    fs::write(counts.join("peaks.bed"), peaks).unwrap();
+    fs::write(counts.join("peaks.bed"), &peaks).unwrap();
     gzip(&counts.join("features.tsv.gz"), &names);
     gzip(&counts.join("matrix.mtx.gz"), &matrix);
     let mut groups = String::from("group_id\tsample_id\tcell_count\n");
@@ -332,5 +332,102 @@ fn moderated_two_sided_test_retains_the_family_and_is_symmetric() {
     assert!(table.iter().all(|r| r[7] == "moderated-ql"));
     for invalid in [["--nb-alternative", "less"], ["--dispersion", "0.2"]] {
         assert!(!run(&invalid).status.success());
+    }
+
+    let mut donors = String::from("sample_id\tcondition\texposure\tdonor_id\n");
+    for i in 0..8 {
+        writeln!(
+            donors,
+            "s{i}\t{}\t100\td{}",
+            if i < 4 { "A" } else { "B" },
+            i % 4
+        )
+        .unwrap();
+    }
+    fs::write(root.join("samples.tsv"), donors).unwrap();
+    let summary = run(&["--paired", "--nb-null-summary"]);
+    assert!(
+        summary.status.success(),
+        "{}",
+        String::from_utf8_lossy(&summary.stderr)
+    );
+    let source: serde_json::Value = serde_json::from_slice(&summary.stdout).unwrap();
+    assert_eq!(source["tested"], 26);
+    let controls = |first: usize, n: usize, ties: bool| {
+        let mut lines = String::new();
+        for i in first..first + n {
+            let mut record = source.clone();
+            record["counts"] = format!("{i:064x}").into();
+            record["donors"] = serde_json::json!(
+                (0..4)
+                    .map(|j| format!("{:064x}", 4 * i + j))
+                    .collect::<Vec<_>>()
+            );
+            if !ties {
+                record["simes"] = "1".into();
+                record["mean_log_p"] = "0".into();
+            }
+            writeln!(lines, "{record}").unwrap();
+        }
+        lines
+    };
+    let bank = root.join("bank");
+    let args = ["--paired", "--nb-null-reference", "bank"];
+    fs::write(&bank, controls(0, 38, false)).unwrap();
+    assert!(!run(&args).status.success());
+    fs::write(&bank, controls(0, 39, false)).unwrap();
+    let result = run(&args);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let output = String::from_utf8(result.stdout).unwrap();
+    let rows: Vec<_> = output
+        .lines()
+        .skip(1)
+        .map(|l| l.split('\t').collect::<Vec<_>>())
+        .collect();
+    assert_eq!(rows[0].len(), 13);
+    assert_eq!(rows[0][7], "moderated-ql-gated");
+    assert_eq!(rows[0][12], "0.05");
+    assert!(rows[0][11].parse::<f64>().unwrap() < 0.05);
+    assert_eq!(rows[0][5], "0.05");
+    assert_eq!(rows[25][5], "NA");
+    assert_eq!(rows[25][11], "NA");
+    let mut multiple = args.to_vec();
+    multiple.extend(["--nb-null-reference", "second"]);
+    fs::write(root.join("second"), controls(39, 39, true)).unwrap();
+    let tied = run(&multiple);
+    assert!(tied.status.success());
+    assert!(
+        String::from_utf8(tied.stdout)
+            .unwrap()
+            .lines()
+            .skip(1)
+            .all(|l| l.ends_with("\t1"))
+    );
+    for option in ["--nb-donor-guard", "--nb-null-summary"] {
+        let mut conflict = args.to_vec();
+        conflict.push(option);
+        assert!(!run(&conflict).status.success());
+    }
+    let changed = peaks.replacen("chr1", "chr2", 1);
+    fs::write(counts.join("peaks.bed"), changed).unwrap();
+    let rejected = run(&args);
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("feature universe"));
+    fs::write(counts.join("peaks.bed"), peaks).unwrap();
+    let mut copied = source.clone();
+    copied["counts"] = format!("{:064x}", 100).into();
+    let mut relabeled = source.clone();
+    relabeled["donors"] =
+        serde_json::json!((500..504).map(|i| format!("{i:064x}")).collect::<Vec<_>>());
+    let mut mismatch = source.clone();
+    mismatch["contract"]["min_total"] = 123.into();
+    for invalid in [copied, relabeled, mismatch] {
+        fs::write(&bank, format!("{}{invalid}\n", controls(0, 39, false))).unwrap();
+        let rejected = run(&args);
+        assert!(!rejected.status.success() && rejected.stdout.is_empty());
     }
 }

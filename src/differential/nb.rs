@@ -8,6 +8,7 @@ use std::{
 use super::design::{Comparison, DifferentialDesign, DispersionMethod, NbAlternative, NbTest};
 use crate::{Error, Result};
 
+mod calibration;
 mod dispersion;
 mod f_distribution;
 mod moderation;
@@ -622,6 +623,16 @@ pub(super) fn write_analysis(
             "donor guard requires --paired and --nb-test moderated-ql",
         ));
     }
+    let calibrating = options.nb_null_summary || !options.nb_null_reference.is_empty();
+    if calibrating
+        && (method != NbTest::ModeratedQl
+            || !options.paired
+            || (options.nb_null_summary && !options.nb_null_reference.is_empty()))
+    {
+        return Err(invalid(
+            "choose one null calibration mode with --paired --nb-test moderated-ql",
+        ));
+    }
     let pairs = if options.paired {
         paired_rows(comparison)
     } else {
@@ -785,6 +796,21 @@ pub(super) fn write_analysis(
             "negative binomial model did not converge for any retained feature",
         ));
     }
+    let gate = if calibrating {
+        let summary = calibration::Summary::new(comparison, options, &rows)?;
+        if options.nb_null_summary {
+            writeln!(
+                writer,
+                "{}",
+                serde_json::to_string(&summary)
+                    .map_err(|e| invalid(format!("cannot serialize null summary: {e}")))?
+            )?;
+            return Ok(());
+        }
+        Some(summary.gate(options)?)
+    } else {
+        None
+    };
     let count_failures = |status: &str| {
         rows.iter()
             .filter(|row| row.estimate.is_none() && row.failure == status)
@@ -815,18 +841,29 @@ pub(super) fn write_analysis(
     }
     // A saved table must identify the tested tail even without the CLI log.
     let method_name = match options.nb_alternative {
+        NbAlternative::TwoSided if gate.is_some() => format!("{method_name}-gated"),
         NbAlternative::TwoSided => method_name.to_owned(),
         _ => format!("{method_name}-{alternative}"),
     };
+    let extra_header = if gate.is_some() {
+        "\tbh_q_value\tcohort_p_value"
+    } else {
+        ""
+    };
     writeln!(
         writer,
-        "feature_id\tlog2_rate_ratio\tdispersion\tlikelihood_ratio\tp_value\tq_value\tfit_status\tnb_test\ttest_statistic\tquasi_dispersion\tdenominator_df"
+        "feature_id\tlog2_rate_ratio\tdispersion\tlikelihood_ratio\tp_value\tq_value\tfit_status\tnb_test\ttest_statistic\tquasi_dispersion\tdenominator_df{extra_header}"
     )?;
     for row in rows {
         let id = &comparison.matrix.features()[row.feature].id;
         let test_df = row
             .denominator_df
             .map_or_else(|| "NA".to_owned(), |df| df.to_string());
+        let extra = match gate {
+            Some(p) if row.estimate.is_some() => format!("\t{}\t{p}", row.adjusted),
+            Some(p) => format!("\tNA\t{p}"),
+            None => String::new(),
+        };
         if let Some(estimate) = row.estimate {
             let status = if row.failure == "donor-sensitive" {
                 row.failure
@@ -838,19 +875,19 @@ pub(super) fn write_analysis(
                 .map_or_else(|| "NA".to_owned(), |x| x.to_string());
             writeln!(
                 writer,
-                "{id}\t{}\t{}\t{}\t{}\t{}\t{status}\t{method_name}\t{}\t{quasi}\t{test_df}",
+                "{id}\t{}\t{}\t{}\t{}\t{}\t{status}\t{method_name}\t{}\t{quasi}\t{test_df}{extra}",
                 estimate.log2_change,
                 row.dispersion,
                 estimate.likelihood_ratio,
                 estimate.p,
-                row.adjusted,
+                row.adjusted.max(gate.unwrap_or(0.0)),
                 estimate.statistic
             )?;
         } else {
             let status = row.failure;
             writeln!(
                 writer,
-                "{id}\tNA\t{}\tNA\tNA\tNA\t{status}\t{method_name}\tNA\tNA\t{test_df}",
+                "{id}\tNA\t{}\tNA\tNA\tNA\t{status}\t{method_name}\tNA\tNA\t{test_df}{extra}",
                 row.dispersion
             )?;
         }

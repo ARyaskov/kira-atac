@@ -955,6 +955,8 @@
         "--nb-alternative",
         "--nb-dispersion",
         "--nb-donor-guard",
+        "--nb-null-reference",
+        "--nb-null-summary",
         "--nb-test",
         "--normalization",
         "--normalization-features",

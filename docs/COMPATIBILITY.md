@@ -75,7 +75,7 @@ format support and reference validation status.
 | `merge-matrices` | Coordinate-checked raw counts with separate sample-scoped cell IDs and barcode provenance |
 | `motif-enrichment` | Hypergeometric enrichment or [matched permutations with balance diagnostics](MOTIFS.md) |
 | `run` | Single-library import, QC, explicit cell filters and peak matrix, with optional TF-IDF and LSI |
-| `pseudobulk`, `differential` | KIRA Peaks MEX and keyed TSV metadata to sample-level counts and replicate-aware results including [prespecified NB alternatives](POWER_DIRECTIONAL_NB.md), [two-sided moderation](MODERATED_QL.md) and a [paired donor check](DONOR_GUARD_VALIDATION.md) |
+| `pseudobulk`, `differential` | KIRA Peaks MEX and keyed TSV metadata to sample-level counts and replicate-aware results including [prespecified NB alternatives](POWER_DIRECTIONAL_NB.md), [two-sided moderation](MODERATED_QL.md) and a [paired donor check](DONOR_GUARD_VALIDATION.md). [Optional cohort calibration](COHORT_CALIBRATION.md) accepts independent JSON lines and adds raw BH and cohort columns |
 
 ## Matrix and QC units
 

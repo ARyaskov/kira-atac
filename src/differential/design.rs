@@ -98,6 +98,12 @@ pub struct DifferentialDesign {
     /// With paired moderated QL, require the effect to survive each donor omission.
     #[arg(long)]
     pub nb_donor_guard: bool,
+    /// Export one independent paired null cohort as a JSON line instead of feature results.
+    #[arg(long, conflicts_with = "nb_null_reference")]
+    pub nb_null_summary: bool,
+    /// Calibrate paired moderated QL against independent null cohorts (JSON lines). Repeat for distinct strata.
+    #[arg(long, value_name = "FILE")]
+    pub nb_null_reference: Vec<PathBuf>,
     /// Prespecified NB alternative for the treated-to-control rate ratio.
     #[arg(long, value_enum, default_value = "two-sided")]
     pub nb_alternative: NbAlternative,
@@ -128,6 +134,8 @@ impl Default for DifferentialDesign {
             permutation_threads: 1,
             nb_test: None,
             nb_donor_guard: false,
+            nb_null_summary: false,
+            nb_null_reference: Vec::new(),
             nb_alternative: NbAlternative::TwoSided,
             nb_dispersion: DispersionMethod::Pearson,
             dispersion: None,
@@ -216,6 +224,8 @@ impl<'a> Comparison<'a> {
                 || !design.covariate.is_empty()
                 || design.dispersion.is_some()
                 || design.nb_donor_guard
+                || design.nb_null_summary
+                || !design.nb_null_reference.is_empty()
                 || design.nb_test.is_some()
                 || design.nb_alternative != NbAlternative::TwoSided
                 || design.nb_dispersion != DispersionMethod::Pearson)
