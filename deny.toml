@@ -23,3 +23,8 @@ allow = [
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+
+# Only the bundled HDF5 sources used by native-anndata have this license.
+[[licenses.exceptions]]
+crate = "hdf5-metno-src@0.10.6"
+allow = ["HDF5"]
