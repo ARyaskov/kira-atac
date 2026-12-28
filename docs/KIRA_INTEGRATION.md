@@ -35,10 +35,12 @@ where available. Only the packages marked below are linked as KIRA dependencies.
 
 ## Dependency versions and direction
 
-`kira-atac` links `kira-matrix 0.1.0`, `kira-scio 0.4.1` and `kira-bam`.
+`kira-atac` links `kira-matrix 0.1.0`, `kira-scio 0.4.1`,
+`kira-shared-sc-cache 0.2.1` and [kira-bam 0.6.3](https://crates.io/crates/kira-bam/0.6.3).
 On x86_64 it also links `kira-simd 0.1.0`.
-The direct `noodles-sam 0.93.0` compatibility pin shares the exact SAM
-types used by `kira-bam 0.6.0`. `Cargo.lock` records resolved versions.
+The direct `noodles-sam 0.96.0` dependency shares the SAM record types
+used by `kira-bam`. When upgrading, check that `cargo tree --locked -i noodles-sam`
+resolves a single version for both paths. `Cargo.lock` records resolved versions.
 
 Use reference, intervals, BAM, SIMD and format crates as lower layers.
 Downstream analysis, spatial and orchestration tools should use the public

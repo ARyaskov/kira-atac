@@ -18,14 +18,19 @@ class AuditPolicy(unittest.TestCase):
             "warnings": {"unsound": [self.warning]},
         }
         self.packages = [
-            {"name": "zarrs", "version": "0.23.14", "dependencies": ["lru"]},
-            {"name": "zarrs_filesystem", "version": "0.3.14", "dependencies": ["lru"]},
-            {"name": "zarrs_storage", "version": "0.4.5"},
-            {"name": "zarrs_chunk_grid", "version": "0.5.1"},
+            {"name": "zarrs", "version": "0.23.15", "dependencies": ["lru"]},
+            {"name": "zarrs_filesystem", "version": "0.3.15", "dependencies": ["lru"]},
+            {"name": "zarrs_storage", "version": "0.4.6"},
+            {"name": "zarrs_chunk_grid", "version": "0.5.2"},
         ]
 
     def test_reviewed_warning(self):
         evaluate(self.report, self.packages)
+
+    def test_new_zarr_caller_version_requires_review(self):
+        self.packages[0]["version"] = "0.23.16"
+        with self.assertRaisesRegex(ValueError, "Unreviewed RustSec warning"):
+            evaluate(self.report, self.packages)
 
     def test_vulnerabilities_always_block(self):
         self.report["vulnerabilities"]["found"] = True

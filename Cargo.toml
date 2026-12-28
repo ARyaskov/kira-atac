@@ -28,14 +28,14 @@ native-anndata = ["dep:hdf5-metno", "kira-matrix/hdf5", "kira-matrix/zarr"]
 [dependencies]
 hdf5-metno = { version = "0.15.5", optional = true, default-features = false, features = ["static", "zlib"] }
 clap = { version = "4.6.10", features = ["derive"] }
-flate2 = "1.1.11"
-kira-bam = "0.6.0"
+flate2 = "1.2.0"
+kira-bam = "0.6.3"
 kira-matrix = { version = "0.1.0", default-features = false, features = ["kira", "linalg", "npz"] }
 kira-scio = "0.4.1"
 kira-shared-sc-cache = "0.2.1"
 libc = "0.2.192"
 memmap2 = "0.9.12"
-noodles-sam = "0.93.0"
+noodles-sam = "0.96.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"

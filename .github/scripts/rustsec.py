@@ -8,10 +8,10 @@ import tomllib
 # See SECURITY.md. A new caller or version requires a fresh review.
 REVIEWED = {
     ("RUSTSEC-2026-0253", "unsound", "lru", "0.16.4"): {
-        ("zarrs", "0.23.14"), ("zarrs_filesystem", "0.3.14"),
+        ("zarrs", "0.23.15"), ("zarrs_filesystem", "0.3.15"),
     },
     ("RUSTSEC-2024-0436", "unmaintained", "paste", "1.0.15"): {
-        ("zarrs", "0.23.14"), ("zarrs_data_type", "0.9.0"), ("zarrs_plugin", "0.4.1"),
+        ("zarrs", "0.23.15"), ("zarrs_data_type", "0.9.1"), ("zarrs_plugin", "0.4.2"),
     },
 }
 
@@ -35,7 +35,7 @@ def evaluate(report, packages):
                     or item["kind"] != kind or advisory["informational"] != kind
                     or advisory["package"] != name):
                 raise ValueError(f"Unreviewed RustSec warning: {key} via {sorted(parents)}")
-            if name == "lru" and not {("zarrs_storage", "0.4.5"), ("zarrs_chunk_grid", "0.5.1")} <= {
+            if name == "lru" and not {("zarrs_storage", "0.4.6"), ("zarrs_chunk_grid", "0.5.2")} <= {
                 (p["name"], p["version"]) for p in packages
             }:
                 raise ValueError("Review the Zarr cache key types again")

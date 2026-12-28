@@ -27,6 +27,36 @@ fn success(output: Output) {
 }
 
 #[test]
+fn sam_auxiliary_arrays_preserve_barcodes_and_reject_a_missing_element() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let args = [
+        "--input",
+        "pair.sam",
+        "--output",
+        "fragments.tsv",
+        "--clipping",
+        "soft",
+        "--tn5-shift",
+    ];
+    let first = A1.replace("CB:Z:", "XA:B:i\tCB:Z:");
+    let second = A2.replace("CB:Z:", "XA:B:i,-3,7\tCB:Z:");
+    let pair = format!("{HEADER}{first}{second}");
+    fs::write(root.join("pair.sam"), &pair).unwrap();
+    success(convert(root, &args));
+    assert_eq!(
+        fs::read_to_string(root.join("fragments.tsv")).unwrap(),
+        "chr1\t12\t39\tBX-1\t1\n"
+    );
+
+    fs::write(root.join("pair.sam"), pair.replace("i,-3,7", "i,-3,7,")).unwrap();
+    let result = convert(root, &["--input", "pair.sam", "--output", "invalid.tsv"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("decode alignment record 2"));
+    assert!(!root.join("invalid.tsv").exists());
+}
+
+#[test]
 fn name_sorted_conversion_spills_duplicate_support_and_checks_order() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

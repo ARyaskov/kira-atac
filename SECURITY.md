@@ -21,8 +21,8 @@ another review. No advisory is suppressed in cargo-deny.
 - [RUSTSEC-2026-0253](https://rustsec.org/advisories/RUSTSEC-2026-0253.html)
   affects lru 0.16.4. The optional Zarr stack requires the 0.16 series.
   The reported panic path requires a panicking key destructor. The
-  zarrs 0.23.14 chunk cache keys are vectors of integers and the
-  zarrs_filesystem 0.3.14 file handle cache uses StoreKey wrapping a
+  zarrs 0.23.15 chunk cache keys are vectors of integers and the
+  zarrs_filesystem 0.3.15 file handle cache uses StoreKey wrapping a
   String. Neither key has a custom destructor. Remove this exception
   when the Zarr stack accepts the patched series.
 - [RUSTSEC-2024-0436](https://rustsec.org/advisories/RUSTSEC-2024-0436.html)
