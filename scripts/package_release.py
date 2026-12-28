@@ -24,10 +24,10 @@ def package_version():
     return version
 
 
-def package_binary(target, suffix, version, output):
+def package_binary(target, suffix, version, output, *, native=False):
     filename = f"kira-atac{suffix}"
     files = [
-        (Path("target") / target / "release" / filename, filename),
+        (Path("target") / ("" if native else target) / "release" / filename, filename),
         (Path("LICENSE"), "LICENSE"),
         (Path("README.md"), "README.md"),
         (Path("SECURITY.md"), "SECURITY.md"),
@@ -49,18 +49,24 @@ def package_binary(target, suffix, version, output):
     with archive.open("rb") as data:
         digest = hashlib.file_digest(data, "sha256").hexdigest()
     archive.with_name(f"{archive.name}.sha256").write_text(
-        f"{digest}  {archive.name}\n", encoding="ascii"
+        f"{digest}  {archive.name}\n", encoding="ascii", newline="\n"
     )
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--target")
+    mode.add_argument("--native", action="store_true", help="Package the host build in target/release")
     parser.add_argument("--suffix", choices=["", ".exe"], default="")
     parser.add_argument("--out-dir", type=Path, default=Path("dist"))
     args = parser.parse_args()
     version = package_version()
-    if args.target:
+    if args.native:
+        host = subprocess.check_output(["rustc", "--print", "host-tuple"], text=True).strip()
+        suffix = ".exe" if os.name == "nt" else ""
+        package_binary(host, suffix, version, args.out_dir, native=True)
+    elif args.target:
         package_binary(args.target, args.suffix, version, args.out_dir)
 
 
