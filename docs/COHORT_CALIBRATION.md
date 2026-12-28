@@ -52,7 +52,11 @@ The summary records the number of pairs and retained hypotheses, filter
 parameters, guard policy, exposure column, assay and peak fingerprints,
 donor fingerprints, a count fingerprint and two statistics. Feature IDs,
 contigs and half-open coordinates define the universe before filtering.
-The number of retained peaks can vary. Known count provenance must match.
+Biological stratum keys and values in the selected pseudobulk groups
+must agree, irrespective of metadata column order. Supply cell type or
+other relevant annotations in `groups.tsv`. The CLI cannot detect a
+difference in an omitted annotation. The number of retained peaks can vary.
+Known count provenance must match.
 Legacy inputs without provenance require independent verification of units
 and reference identity. Count fingerprints ignore sample labels and axis
 order. Repeated donor hashes or duplicate matrices within or across files

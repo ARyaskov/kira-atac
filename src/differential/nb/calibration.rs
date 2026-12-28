@@ -19,6 +19,7 @@ struct Contract {
     min_total: u64,
     min_nonzero: usize,
     universe: String,
+    strata: String,
     features: usize,
     exposure_column: String,
     assay: Option<String>,
@@ -143,6 +144,12 @@ impl Summary {
                 min_total: options.min_total_count,
                 min_nonzero: options.min_nonzero_samples,
                 universe,
+                strata: fingerprint(
+                    comparison
+                        .strata
+                        .iter()
+                        .flat_map(|(&key, &value)| [key, value]),
+                ),
                 features: matrix.features().len(),
                 assay,
                 exposure_column: options.exposure_column.clone().expect("validated exposure"),
@@ -189,7 +196,7 @@ impl Summary {
                     .map_err(|e| invalid(format!("invalid null reference: {e}")))?;
                 if control.contract != self.contract {
                     return Err(invalid(
-                        "null reference differs in design, filter, or feature universe",
+                        "null reference differs in design, filter, biological stratum, or feature universe",
                     ));
                 }
                 let (cs, cl) = control.values()?;

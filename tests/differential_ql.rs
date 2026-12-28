@@ -334,6 +334,17 @@ fn moderated_two_sided_test_retains_the_family_and_is_symmetric() {
         assert!(!run(&invalid).status.success());
     }
 
+    let groups_path = root.join("pseudobulk/groups.tsv");
+    let stratified = fs::read_to_string(&groups_path)
+        .unwrap()
+        .lines()
+        .enumerate()
+        .map(|(i, line)| {
+            let tag = if i == 0 { "cell_type" } else { "monocytes" };
+            format!("{line}\t{tag}\n")
+        })
+        .collect::<String>();
+    fs::write(&groups_path, &stratified).unwrap();
     let mut donors = String::from("sample_id\tcondition\texposure\tdonor_id\n");
     for i in 0..8 {
         writeln!(
@@ -412,6 +423,11 @@ fn moderated_two_sided_test_retains_the_family_and_is_symmetric() {
         conflict.push(option);
         assert!(!run(&conflict).status.success());
     }
+    fs::write(&groups_path, stratified.replace("monocytes", "lymphocytes")).unwrap();
+    let mismatched = run(&args);
+    assert!(!mismatched.status.success() && mismatched.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&mismatched.stderr).contains("biological stratum"));
+    fs::write(&groups_path, stratified).unwrap();
     let changed = peaks.replacen("chr1", "chr2", 1);
     fs::write(counts.join("peaks.bed"), changed).unwrap();
     let rejected = run(&args);

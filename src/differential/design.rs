@@ -156,7 +156,7 @@ pub(super) struct Comparison<'a> {
     pub covariate_names: &'a [String],
     normalization: String,
     permutation_threads: usize,
-    strata: BTreeMap<&'a str, &'a str>,
+    pub(super) strata: BTreeMap<&'a str, &'a str>,
 }
 
 #[derive(Debug)]
