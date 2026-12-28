@@ -85,3 +85,15 @@ requires at least 100 true discoveries in each moderated run across
 the eight mixed cohorts. This regression threshold tracks a known
 dataset. For a separate experiment with both signs and measurement
 spikes see the [larger panel](MODERATED_POWER.md).
+
+## Cohort calibration regression
+
+The same script now also fits a [null reference](COHORT_CALIBRATION.md)
+using 300 independent simulated eight-pair cohorts, seeds 81000 through
+81299. The original 16 evaluation cohorts are disjoint. Donor labels
+are scoped to their simulated cohort. The test checks that the guarded
+and gated raw p-values match and independently recalculates the final
+maximum of the cohort gate and BH for each available feature.
+With the gate, 104 of 320 true effects still passed and there were no
+false discoveries. These familiar seeds serve as a regression fixture.
+They offer little precision for rare errors.
