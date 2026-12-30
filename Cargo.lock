@@ -893,7 +893,7 @@ dependencies = [
 
 [[package]]
 name = "kira-atac"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "flate2",
@@ -940,9 +940,9 @@ dependencies = [
 
 [[package]]
 name = "kira-matrix"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e251f3c28ed0c8d7e5c6fe21de7949e79f543b2039830c389c9c1bae299fdcd4"
+checksum = "771fa71ac2a75750ba7a2a81e39f8f5c0794c2049f6d0f19f6e84cc22391acfc"
 dependencies = [
  "kira-matrix-cli",
  "kira-matrix-core",
