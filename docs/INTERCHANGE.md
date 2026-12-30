@@ -142,7 +142,8 @@ in an AnnData environment for independent readback.
 
 `interchange --from kira-mex --to shared-cache --input counts --out bundle`
 writes `atac.kira-organelle.bin` for the published kira-shared-sc-cache
-0.2.1 reader. Its `genes` field carries ordered peak identifiers. Read
+0.3.0 reader. Both the feature ID table and the display names carry the
+ordered peak identifiers. Each feature has type `Peaks`. Read
 `assay.json`, `peaks.bed` and `matrix_metadata.json` alongside it. Using
 these rows as gene expression would be incorrect. The explicit prefix
 prevents RNA auto-discovery by basename. Counts above the unsigned 32-bit

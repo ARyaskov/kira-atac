@@ -282,6 +282,12 @@ fn shared_cache_preserves_peak_order_and_checks_count_width() {
         )
         .unwrap();
         assert_eq!(m.genes, ["p2", "p1"]);
+        let mapped = kira_shared_sc_cache::read_shared_cache_snapshot(
+            &root.join("shared/atac.kira-organelle.bin"),
+        )
+        .unwrap();
+        assert_eq!(mapped.feature_ids().unwrap().to_vec(), ["p2", "p1"]);
+        assert_eq!(mapped.feature_types().unwrap().to_vec(), ["Peaks", "Peaks"]);
         assert_eq!(m.barcodes, ["z", "a", "b"]);
         assert_eq!(m.col_ptr, [0, 1, 1, 2]);
         assert_eq!(m.row_idx, [1, 0]);

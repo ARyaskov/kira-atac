@@ -26,7 +26,7 @@ where available. Only the packages marked below are linked as KIRA dependencies.
 | [kira-qc](https://github.com/ARyaskov/kira-qc/commit/4b9faf768905f8a35ff32c01c8e1b066361ae181) | `4b9faf768905` | 0.4.0 | FASTQ and FastQC-compatible metrics are suited to raw reads. The fragment QC metrics here operate on ATAC fragment rows. |
 | [kira-scio](https://crates.io/crates/kira-scio/0.4.1) | published | 0.4.1 | Typed Peaks MEX import with strict ingestion reports and u64 or f64 data. |
 | [kira-matrix](https://crates.io/crates/kira-matrix/0.1.0) | published | 0.1.0 | Validated CSC, five TF-IDF profiles, lazy LSI and sparse truncated SVD. |
-| [kira-shared-sc-cache](https://github.com/ARyaskov/kira-shared-sc-cache/commit/e2ad2d043438e695484c3626bd2311f9c7fc5230) | `e2ad2d043438` | 0.3.0 | Expression and organelle binary layouts use their own modality contracts. An accessibility layer needs explicit integer counts, coordinate feature metadata and distinct normalization provenance. |
+| [kira-shared-sc-cache](https://github.com/ARyaskov/kira-shared-sc-cache/commit/138b23ed4c2e2f14e9991b508237d6a94cb8f93d) | `138b23ed4c2e` | 0.3.0 | Expression and organelle binary layouts use their own modality contracts. An accessibility layer needs explicit integer counts, coordinate feature metadata and distinct normalization provenance. |
 | [kira-scg](https://github.com/ARyaskov/kira-scg/commit/3b7c934590958acc74d05f096b292464267be9c5) | `3b7c93459095` | 0.2.0 | `Dataset::new_integer` and feature typing preserve raw integer sidecars. RNA normalization, HVG, and gene-centered APIs need a modality-neutral boundary before use. |
 | [kira-biodata-manager](https://github.com/ARyaskov/kira-biodata-manager/commit/47c66da226d6c81c33ad04315f6e6ab753b65c9d) | `47c66da226d6` | 0.4.0 | Bundle and assay catalog APIs are candidates for pinned reference and dataset acquisition with checksums and licenses. |
 | [kira-vrs](https://github.com/ARyaskov/kira-vrs/commit/4a5d0529442a2a37bb481b38f9127626403c4094) | `4a5d0529442a` | 0.1.0 | Variation representation is outside fragment and sparse matrix construction. |
@@ -36,7 +36,9 @@ where available. Only the packages marked below are linked as KIRA dependencies.
 ## Dependency versions and direction
 
 `kira-atac` links `kira-matrix 0.1.0`, `kira-scio 0.4.1`,
-`kira-shared-sc-cache 0.2.1` and [kira-bam 0.6.3](https://crates.io/crates/kira-bam/0.6.3).
+`kira-shared-sc-cache 0.3.0` and [kira-bam 0.6.3](https://crates.io/crates/kira-bam/0.6.3).
+Native AnnData support uses `kira-matrix-io 0.1.0` directly for HDF5 and Zarr.
+This keeps the legacy cache adapter in `kira-matrix 0.1.0` disabled.
 On x86_64 it also links `kira-simd 0.1.0`.
 The direct `noodles-sam 0.96.0` dependency shares the SAM record types
 used by `kira-bam`. When upgrading, check that `cargo tree --locked -i noodles-sam`

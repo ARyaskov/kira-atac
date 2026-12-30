@@ -1,7 +1,7 @@
 //! Native sparse AnnData exchange. The ATAC CSC columns are AnnData CSR rows.
 use super::*;
 use hdf5_metno::{File as H5, Group, H5Type, Location, types::VarLenUnicode as Text};
-use kira_matrix::{
+use kira_matrix_io::{
     anndata::{
         self,
         AnnDataFormat::{H5ad, Zarr},
@@ -394,7 +394,7 @@ fn import(opts: &Interchange, tmp: &Path) -> Native<AccessibilityMatrix> {
     let slot = MatrixSlot::Layer("counts");
     let source = if opts.use_x { MatrixSlot::X } else { slot };
     let path = if opts.from == Format::Zarr {
-        let shape = kira_matrix::zarr::sparse_shape(&opts.input, source, limits)?;
+        let shape = kira_matrix_io::zarr::sparse_shape(&opts.input, source, limits)?;
         if shape.rows.max(shape.cols) > opts.max_axis as u64 {
             return Err("Zarr axis exceeds configured limit".into());
         }

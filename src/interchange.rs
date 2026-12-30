@@ -611,10 +611,13 @@ fn shared_export(out: &Path, matrix: &AccessibilityMatrix) -> Result<()> {
         &staged.path().join(&filename),
         &SharedCacheWriteInput {
             genes: &ids,
+            feature_ids: Some(&ids),
+            feature_types: Some(&vec!["Peaks".into(); ids.len()]),
             barcodes: matrix.barcodes(),
             col_ptr: matrix.view().indptr(),
             row_idx: matrix.view().indices(),
             values_u32: &counts,
+            ..Default::default()
         },
     )
     .map_err(numeric_error)?;

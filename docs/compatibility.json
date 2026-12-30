@@ -126,7 +126,7 @@
     {
       "name": "KIRA shared peak cache",
       "direction": "output",
-      "validation": "kira-shared-sc-cache 0.2.1 reader with ordered peaks, empty cell and checked u32 counts"
+      "validation": "kira-shared-sc-cache 0.3.0 reader with ordered peak IDs, Peaks annotations, empty cell and checked u32 counts"
     }
   ],
   "reference_profiles": [

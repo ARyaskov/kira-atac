@@ -900,6 +900,7 @@ dependencies = [
  "hdf5-metno",
  "kira-bam",
  "kira-matrix",
+ "kira-matrix-io",
  "kira-scio",
  "kira-shared-sc-cache",
  "kira-simd",
@@ -943,12 +944,9 @@ version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e251f3c28ed0c8d7e5c6fe21de7949e79f543b2039830c389c9c1bae299fdcd4"
 dependencies = [
- "flate2",
  "kira-matrix-cli",
  "kira-matrix-core",
  "kira-matrix-io",
- "kira-scio",
- "kira-shared-sc-cache",
  "nalgebra",
  "serde_json",
  "sha2",
@@ -996,7 +994,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4712054734cde25c97fee8beb545bf7cdd77bb4357b2a91915e8f6d6c8d6b4e3"
 dependencies = [
  "flate2",
- "hdf5-metno",
  "rustc-hash",
  "thiserror",
  "tracing",
@@ -1005,9 +1002,9 @@ dependencies = [
 
 [[package]]
 name = "kira-shared-sc-cache"
-version = "0.2.1"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86b79b9cd08b4481faa39367c2879d2d50f7a2c5f2665f5003993bf6d7707af8"
+checksum = "6bbec6be2c14e83e683f9de554f7bf665e5668844b704ca09e29d998d6ad2962"
 dependencies = [
  "memmap2",
  "thiserror",
