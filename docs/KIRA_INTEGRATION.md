@@ -36,7 +36,7 @@ where available. Only the packages marked below are linked as KIRA dependencies.
 ## Dependency versions and direction
 
 `kira-atac` links `kira-matrix 0.2.0`, `kira-scio 0.4.1`,
-`kira-shared-sc-cache 0.3.0` and [kira-bam 0.6.4](https://crates.io/crates/kira-bam/0.6.4).
+`kira-shared-sc-cache 0.3.0` and [kira-bam 0.6.5](https://crates.io/crates/kira-bam/0.6.5).
 Native AnnData support uses `kira-matrix-io 0.1.0` directly for HDF5 and Zarr.
 ATAC uses its own peak cache exporter and enables only the linalg and npz features of `kira-matrix`.
 On x86_64 it also links `kira-simd 0.1.0`.

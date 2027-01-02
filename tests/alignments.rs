@@ -399,3 +399,62 @@ fn proper_pair_flags_are_an_optional_filter_after_mate_geometry() {
         assert!(report.contains("accepted_pairs\t1\n"));
     }
 }
+
+#[test]
+fn encode_atac_preserves_fragment_coordinates_and_marked_support_across_formats() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/encode");
+    for extension in ["sam", "bam", "cram"] {
+        let input = fixtures.join(format!("atac.{extension}"));
+        let reader = kira_bam::BamReader::open(&input).unwrap();
+        let dictionary = reader.header().reference_sequences();
+        assert_eq!(dictionary.len(), 1);
+        let (name, sequence) = dictionary.first().unwrap();
+        assert_eq!(std::str::from_utf8(name.as_ref()).unwrap(), "chr1");
+        assert_eq!(sequence.length().get(), 248_956_422);
+
+        for exclude in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut args = vec![
+                "--input",
+                input.to_str().unwrap(),
+                "--output",
+                "-",
+                "--bulk-barcode",
+                "bulk",
+                "--pair-geometry",
+                "ordered",
+                "--tn5-shift",
+                "--alignment-report",
+                "metrics.tsv",
+            ];
+            if exclude {
+                args.push("--exclude-marked-duplicates");
+            }
+            let output = convert(dir.path(), &args);
+            assert!(output.status.success(), "{extension}: {output:?}");
+            let support = if exclude { 1 } else { 2 };
+            let expected = format!(
+                "chr1\t10417\t10594\tbulk\t1\nchr1\t49884\t50513\tbulk\t{support}\nchr1\t181311\t181506\tbulk\t1\n"
+            );
+            assert_eq!(
+                output.stdout,
+                expected.as_bytes(),
+                "{extension}, exclude={exclude}"
+            );
+            let report = fs::read_to_string(dir.path().join("metrics.tsv")).unwrap();
+            for (metric, count) in [
+                ("records", 8),
+                ("accepted_pairs", 2 + support),
+                ("unique_fragments", 3),
+                ("duplicate_flagged_pairs", 1),
+                ("duplicate_excluded_pairs", i32::from(exclude)),
+            ] {
+                let expected = format!("{metric}\t{count}");
+                assert!(
+                    report.lines().any(|row| row == expected),
+                    "{extension}: {report}"
+                );
+            }
+        }
+    }
+}
