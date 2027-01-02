@@ -1,9 +1,18 @@
 # kira-atac
 
-`kira-atac` is a Rust library and CLI for processing ATAC-seq fragments into
-indexed caches, quality metrics, coverage and sparse accessibility matrices.
-It supports paired-end bulk ATAC and single-sample, barcode-resolved scATAC,
-snATAC and multiome ATAC fragment workflows.
+Use `kira-atac` to measure chromatin accessibility in bulk or single-cell
+ATAC-seq, including the ATAC component of multiome experiments. The CLI and Rust
+library turn paired-end fragments into quality metrics, coverage tracks and sparse
+region-by-cell matrices.
+
+## Installation
+
+Install from [crates.io](https://crates.io/crates/kira-atac) with Rust 1.100.1 or newer and a C compiler.
+
+```sh
+cargo install kira-atac --locked
+kira-atac --help
+```
 
 This development release has been tested on Linux x86_64 AVX2 and macOS aarch64 NEON. The library
 detects AVX2 or aarch64 NEON before entering hardware-specific parsing kernels.
