@@ -1250,9 +1250,27 @@ fn run(mut command: Command, resources: limits::ResourceLimits) -> Result<()> {
     Ok(())
 }
 
+fn parse_cli() -> Result<Cli> {
+    let parsed = if cfg!(debug_assertions) {
+        // Building the derived clap command tree uses more than the default
+        // Windows main-thread stack in unoptimized builds.
+        std::thread::Builder::new()
+            .name("cli-parser".into())
+            .stack_size(4 * 1024 * 1024)
+            .spawn(Cli::try_parse)?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    } else {
+        Cli::try_parse()
+    };
+    Ok(parsed.unwrap_or_else(|error| error.exit()))
+}
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    match Hardware::detect().and_then(|_| run(cli.command, cli.limits)) {
+    match parse_cli().and_then(|cli| {
+        Hardware::detect()?;
+        run(cli.command, cli.limits)
+    }) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("kira-atac: {error}");

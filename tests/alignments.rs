@@ -401,6 +401,56 @@ fn proper_pair_flags_are_an_optional_filter_after_mate_geometry() {
 }
 
 #[test]
+fn encode_sam_from_stdin_fits_a_small_main_stack() {
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/encode/atac.sam");
+    let dir = tempfile::tempdir().unwrap();
+    let cli = || {
+        let exe = env!("CARGO_BIN_EXE_kira-atac");
+        #[cfg(unix)]
+        {
+            // Match the default MSVC executable stack on Unix.
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", r#"ulimit -s 1024 && exec "$@""#, "sh", exe]);
+            command
+        }
+        #[cfg(not(unix))]
+        {
+            Command::new(exe)
+        }
+    };
+    success(
+        cli()
+            .current_dir(dir.path())
+            .args([
+                "fragments",
+                "--input",
+                "-",
+                "--output",
+                "fragments.tsv",
+                "--bulk-barcode",
+                "bulk",
+                "--pair-geometry",
+                "ordered",
+                "--tn5-shift",
+            ])
+            .stdin(fs::File::open(input).unwrap())
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("fragments.tsv")).unwrap(),
+        "chr1\t10417\t10594\tbulk\t1\nchr1\t49884\t50513\tbulk\t2\nchr1\t181311\t181506\tbulk\t1\n"
+    );
+    let validation = cli()
+        .current_dir(dir.path())
+        .args(["validate", "--input", "fragments.tsv"])
+        .output()
+        .unwrap();
+    assert!(validation.status.success(), "{validation:?}");
+    assert_eq!(validation.stdout, b"valid fragment rows\t3\n");
+}
+
+#[test]
 fn encode_atac_preserves_fragment_coordinates_and_marked_support_across_formats() {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/encode");
     for extension in ["sam", "bam", "cram"] {
